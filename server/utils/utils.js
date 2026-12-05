@@ -1,0 +1,653 @@
+const { differenceInDays, differenceInHours, differenceInMonths, differenceInMilliseconds, addDays, subHours, subDays, subMonths, format } = require("date-fns");
+const { customAlphabet } = require("nanoid");
+const crypto = require("node:crypto");
+const JWT = require("jsonwebtoken");
+const net = require("node:net");
+const path = require("node:path");
+const fs = require("node:fs");
+const hbs = require("hbs");
+const ms = require("ms");
+
+const { ROLES } = require("../consts");
+const knexUtils = require("./knex");
+const knex = require("../knex");
+const env = require("../env");
+
+const nanoid = customAlphabet(env.LINK_CUSTOM_ALPHABET, env.LINK_LENGTH);
+
+class CustomError extends Error {
+  constructor(message, statusCode, data) {
+    super(message);
+    this.name = this.constructor.name;
+    this.statusCode = statusCode ?? 500;
+    this.data = data;
+  }
+}
+
+const urlRegex = /^(?:(?:(?:https?|ftp):)?\/\/)(?:\S+(?::\S*)?@)?(?:(?!(?:10|127)(?:\.\d{1,3}){3})(?!(?:169\.254|192\.168)(?:\.\d{1,3}){2})(?!172\.(?:1[6-9]|2\d|3[0-1])(?:\.\d{1,3}){2})(?:[1-9]\d?|1\d\d|2[01]\d|22[0-3])(?:\.(?:1?\d{1,2}|2[0-4]\d|25[0-5])){2}(?:\.(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-4]))|(?:(?:[a-z0-9\u00a1-\uffff][a-z0-9\u00a1-\uffff_-]{0,62})?[a-z0-9\u00a1-\uffff]\.)+(?:[a-z\u00a1-\uffff]{2,}\.?))(?::\d{2,5})?(?:[/?#]\S*)?$/i;
+
+const ALLOWED_CUSTOM_PROTOCOLS = new Set(
+  String(env.ALLOWED_CUSTOM_PROTOCOLS || "")
+    .split(",")
+    .map(p => p.trim().toLowerCase())
+    .filter(Boolean)
+    .map(p => (p.endsWith(":") ? p : `${p}:`))
+    .filter(p => /^[a-z][a-z0-9+.-]*:$/.test(p))
+    .filter(p => !["javascript:", "data:", "vbscript:", "file:", "blob:", "about:", "filesystem:"].includes(p))
+);
+
+const UNSAFE_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isUnsafeObjectKey(key) {
+  return typeof key !== "string" || UNSAFE_OBJECT_KEYS.has(key);
+}
+
+function hashApiKey(rawKey) {
+  return "sha256:" + crypto.createHash("sha256").update(String(rawKey)).digest("hex");
+}
+
+function isHashedApiKey(value) {
+  return typeof value === "string" && /^sha256:[a-f0-9]{64}$/.test(value);
+}
+
+function timingSafeStringEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function isHttpUrl(value) {
+  if (typeof value !== "string") return false;
+  try {
+    const { protocol } = new URL(value);
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function isUniqueConstraintError(err) {
+  if (!err) return false;
+  // PostgreSQL unique_violation
+  if (err.code === "23505") return true;
+  // MySQL / MariaDB duplicate entry
+  if (err.code === "ER_DUP_ENTRY" || err.errno === 1062) return true;
+  // SQLite (better-sqlite3 / sqlite3)
+  if (err.code === "SQLITE_CONSTRAINT_UNIQUE") return true;
+  if (err.code === "SQLITE_CONSTRAINT" && /unique constraint failed/i.test(err.message || "")) {
+    return true;
+  }
+  return false;
+}
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function isPrivateIPv4(host) {
+  const [a, b, c] = host.split(".").map(Number);
+  return (
+    a === 0 ||
+    a === 10 ||
+    (a === 100 && b >= 64 && b <= 127) || // CGNAT / Tailscale (100.64.0.0/10)
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 0 && (c === 0 || c === 2)) || // IETF / TEST-NET-1
+    (a === 192 && b === 168) ||
+    (a === 198 && (b === 18 || b === 19)) || // Benchmarking (198.18.0.0/15)
+    (a === 198 && b === 51 && c === 100) || // TEST-NET-2
+    (a === 203 && b === 0 && c === 113) || // TEST-NET-3
+    a >= 224 // Multicast & reserved/broadcast
+  );
+}
+
+// expects a WHATWG-normalized hostname (e.g. new URL(...).hostname)
+function isPrivateHostname(hostname) {
+  if (!hostname) return true;
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+
+  if (net.isIPv4(host)) return isPrivateIPv4(host);
+
+  // only treat the value as IPv6 when it actually is one; plain domain names
+  // such as "fcbarcelona.com" or "fdroid.org" must not match the fc00::/7 checks
+  if (net.isIPv6(host)) {
+    if (host === "::" || host === "::1") return true;
+    if (/^f[cd][0-9a-f]{0,2}:/.test(host)) return true; // fc00::/7 unique local
+    if (/^fe[89ab][0-9a-f]?:/.test(host)) return true;  // fe80::/10 link local
+    if (/^ff[0-9a-f]{2}:/.test(host)) return true; // ff00::/8 multicast
+    const mapped = host.match(/^::ffff:(?:(\d+\.\d+\.\d+\.\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/);
+    if (mapped) {
+      const v4 = mapped[1] || [
+        parseInt(mapped[2], 16) >> 8, parseInt(mapped[2], 16) & 255,
+        parseInt(mapped[3], 16) >> 8, parseInt(mapped[3], 16) & 255,
+      ].join(".");
+      return isPrivateIPv4(v4);
+    }
+  }
+
+  return false;
+}
+
+function isSafeUrl(value, { allowCustomProtocols = false } = {}) {
+  if (typeof value !== "string") return false;
+  if (!value || /[\u0000-\u001F\u007F]/.test(value)) return false;
+  if (value.startsWith("//")) return false;
+
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return false;
+  }
+
+  const protocol = parsed.protocol.toLowerCase();
+
+  if (protocol === "http:" || protocol === "https:") {
+    if (isPrivateHostname(parsed.hostname)) return false;
+    return urlRegex.test(value);
+  }
+
+  if (!allowCustomProtocols) return false;
+
+  // Strict allowlist for non-web schemes (default: mailto:, tel:)
+  return ALLOWED_CUSTOM_PROTOCOLS.has(protocol);
+}
+
+const charsNeedEscapeInRegExp = ".$*+?()[]{}|^-";
+const customAlphabetEscaped = env.LINK_CUSTOM_ALPHABET
+  .split("").map(c => charsNeedEscapeInRegExp.includes(c) ? "\\" + c : c).join("");
+const customAlphabetRegex = new RegExp(`^[${customAlphabetEscaped}_-]+$`);
+const customAddressRegex = new RegExp("^[a-zA-Z0-9-_]+$");
+
+function isAdmin(user) {
+  return user.role === ROLES.ADMIN;
+}
+
+function signToken(user) {
+  return JWT.sign(
+      {
+        iss: "ApiAuth",
+        sub: user.id,
+        ver: user.token_version ?? 0,
+        iat: parseInt((new Date().getTime() / 1000).toFixed(0)),
+        exp: parseInt((addDays(new Date(), 7).getTime() / 1000).toFixed(0))
+      },
+      env.JWT_SECRET,
+      { algorithm: "HS256" }
+    )
+}
+
+function setToken(res, token) {
+  res.cookie("token", token, {
+    maxAge: 1000 * 60 * 60 * 24 * 7, // expire after seven days
+    httpOnly: true,
+    secure: env.isProd,
+    sameSite: "Lax"
+  });
+}
+
+function deleteCurrentToken(res) {
+  res.clearCookie("token", { httpOnly: true, secure: env.isProd, sameSite: "Lax" });
+}
+
+function generateRandomPassword() {
+  // 24-64 characters.
+  const length = Math.floor(Math.random() * 41 ) + 24;
+  return [...crypto.randomBytes(length)].map(byte => String.fromCharCode((byte % 93) + 33)).join("");
+}
+
+async function generateId(query, domain_id) {
+  const address = nanoid();
+  const link = await query.link.find({ address, domain_id });
+  if (link) {
+    return generateId(query, domain_id)
+  };
+  return address;
+}
+
+function addProtocol(url) {
+  const hasProtocol = /^(\w+:|\/\/)/.test(url);
+  return hasProtocol ? url : "http://" + url;
+}
+
+function isLocalDomain(domain) {
+  const clean = String(domain || "").replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  return /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(clean);
+}
+
+function getSiteURL() {
+  const protocol = !env.isDev && !isLocalDomain(env.DEFAULT_DOMAIN) ? "https://" : "http://";
+  return `${protocol}${env.DEFAULT_DOMAIN}`;
+}
+
+function getShortURL(address, domain) {
+  const host = domain || env.DEFAULT_DOMAIN;
+  const protocol = (env.CUSTOM_DOMAIN_USE_HTTPS || !domain) && !env.isDev && !isLocalDomain(host) ? "https://" : "http://";
+  const link = `${host}/${address}`;
+  const url = `${protocol}${link}`;
+  return { address, link, url };
+}
+
+function statsObjectToArray(obj) {
+  const objToArr = (key) =>
+    Array.from(Object.keys(obj[key]))
+      .map((name) => ({
+        name,
+        value: obj[key][name]
+      }))
+      .sort((a, b) => b.value - a.value);
+  
+  return {
+    browser: objToArr("browser"),
+    os: objToArr("os"),
+    country: objToArr("country"),
+    referrer: objToArr("referrer")
+  };
+}
+
+function getDifferenceFunction(type) {
+  if (type === "lastDay") return differenceInHours;
+  if (type === "lastWeek") return differenceInDays;
+  if (type === "lastMonth") return differenceInDays;
+  if (type === "lastYear") return differenceInMonths;
+  throw new Error("Unknown type.");
+}
+
+function parseDatetime(date) {
+  if (date instanceof Date) return date;
+  const str = String(date);
+  // because postgres and mysql return date, sqlite returns formatted iso 8601 string in utc
+  return new Date(/[zZ]|[+-]\d{2}:?\d{2}$/.test(str) ? str : str + "Z");
+}
+
+function parseTimestamps(item) {
+  return {
+    created_at: parseDatetime(item.created_at),
+    updated_at: parseDatetime(item.updated_at),
+  }
+}
+
+function dateToUTC(date) {
+  const dateUTC = date instanceof Date ? date.toISOString() : new Date(date).toISOString();
+
+  // format the utc date in 'YYYY-MM-DD hh:mm:ss' for SQLite
+  if (knex.isSQLite) {
+    return dateUTC.substring(0, 10) + " " + dateUTC.substring(11, 19);
+  }
+  
+  // mysql doesn't save time in utc, so format the date in local timezone instead
+  if (knex.isMySQL) {
+    return format(new Date(date), "yyyy-MM-dd HH:mm:ss");
+  }
+  
+  // return unformatted utc string for postgres
+  return dateUTC;
+}
+
+function getStatsPeriods(now) {
+  return [
+    ["lastDay", subHours(now, 24)],
+    ["lastWeek", subDays(now, 7)],
+    ["lastMonth", subDays(now, 30)],
+    ["lastYear", subMonths(now, 12)],
+  ]
+}
+
+const preservedURLs = [
+  "login",
+  "logout",
+  "create-admin",
+  "404",
+  "settings",
+  "admin",
+  "stats",
+  "signup",
+  "banned",
+  "report",
+  "reset-password",
+  "resetpassword",
+  "verify-email",
+  "verifyemail",
+  "verify",
+  "terms",
+  "confirm-link-delete",
+  "confirm-links-delete",
+  "confirm-link-ban",
+  "confirm-user-delete",
+  "confirm-user-ban",
+  "create-user",
+  "confirm-domain-delete-admin",
+  "confirm-domain-ban",
+  "add-domain-form",
+  "confirm-domain-delete",
+  "get-report-email",
+  "get-support-email",
+  "link",
+  "url-password",
+  "url-info",
+  "api",
+  "static",
+  "images",
+  "privacy",
+  "protected",
+  "css",
+  "fonts",
+  "libs",
+  "scripts",
+  "pricing"
+];
+
+function parseBooleanQuery(query) {
+  if (query === "true" || query === true) return true;
+  if (query === "false" || query === false) return false;
+  return undefined;
+}
+
+function getInitStats() {
+  return {
+    browser: {
+      chrome: 0,
+      edge: 0,
+      firefox: 0,
+      ie: 0,
+      opera: 0,
+      other: 0,
+      safari: 0
+    },
+    os: {
+      android: 0,
+      ios: 0,
+      linux: 0,
+      macos: 0,
+      other: 0,
+      windows: 0
+    },
+    country: Object.create(null),
+    referrer: Object.create(null)
+  };
+}
+
+// format date to relative date
+const MINUTE = 60,
+      HOUR = MINUTE * 60,
+      DAY = HOUR * 24,
+      WEEK = DAY * 7,
+      MONTH = DAY * 30,
+      YEAR = DAY * 365;
+function getTimeAgo(dateString) {
+  const date = new Date(dateString);
+  const secondsAgo = Math.max(0, Math.round((Date.now() - Number(date)) / 1000));
+
+  if (secondsAgo < MINUTE) {
+    return `${secondsAgo} second${secondsAgo !== 1 ? "s" : ""} ago`;
+  }
+
+  let divisor;
+  let unit = "";
+
+  if (secondsAgo < HOUR) {
+    [divisor, unit] = [MINUTE, "minute"];
+  } else if (secondsAgo < DAY) {
+    [divisor, unit] = [HOUR, "hour"];
+  } else if (secondsAgo < WEEK) {
+    [divisor, unit] = [DAY, "day"];
+  } else if (secondsAgo < MONTH) {
+    [divisor, unit] = [WEEK, "week"];
+  } else if (secondsAgo < YEAR) {
+    [divisor, unit] = [MONTH, "month"];
+  } else {
+    [divisor, unit] = [YEAR, "year"];
+  }
+
+  const count = Math.floor(secondsAgo / divisor);
+  return `${count} ${unit}${count > 1 ? "s" : ""} ago`;
+}
+
+
+const sanitize = {
+  domain: domain => ({
+    ...domain,
+    ...parseTimestamps(domain),
+    id: domain.uuid,
+    banned: !!domain.banned,
+    shared: !!domain.shared,
+    homepage: domain.homepage || env.DEFAULT_DOMAIN,
+    uuid: undefined,
+    user_id: undefined,
+    banned_by_id: undefined
+  }),
+  link: link => {
+    const timestamps = parseTimestamps(link);
+    return {
+      ...link,
+      ...timestamps,
+      email: undefined,
+      banned_by_id: undefined,
+      domain_id: undefined,
+      user_id: undefined,
+      uuid: undefined,
+      banned: !!link.banned,
+      id: link.uuid,
+      password: !!link.password,
+      link: getShortURL(link.address, link.domain).url,
+    }
+  },
+  link_html: link => {
+    const timestamps = parseTimestamps(link);
+    const expireDiffMs = link.expire_in ? differenceInMilliseconds(parseDatetime(link.expire_in), new Date()) : null;
+    return {
+      ...link,
+      ...timestamps,
+      email: undefined,
+      banned_by_id: undefined,
+      domain_id: undefined,
+      user_id: undefined,
+      uuid: undefined,
+      banned: !!link.banned,
+      id: link.uuid,
+      relative_created_at: getTimeAgo(timestamps.created_at),
+      is_expired: expireDiffMs !== null && expireDiffMs <= 0,
+      relative_expire_in: expireDiffMs !== null && expireDiffMs > 0 ? ms(expireDiffMs, { long: true }) : null,
+      edit_expire_in: expireDiffMs !== null && expireDiffMs >= 60_000 ? ms(expireDiffMs, { long: true }) : "",
+      password: !!link.password,
+      is_http_target: isHttpUrl(link.target),
+      visit_count: link.visit_count.toLocaleString("en-US"),
+      link: getShortURL(link.address, link.domain),
+    }
+  },
+  link_admin: link => {
+    const timestamps = parseTimestamps(link);
+    const expireDiffMs = link.expire_in ? differenceInMilliseconds(parseDatetime(link.expire_in), new Date()) : null;
+    return {
+      ...link,
+      ...timestamps,
+      domain: link.domain || env.DEFAULT_DOMAIN,
+      id: link.uuid,
+      relative_created_at: getTimeAgo(timestamps.created_at),
+      is_expired: expireDiffMs !== null && expireDiffMs <= 0,
+      relative_expire_in: expireDiffMs !== null && expireDiffMs > 0 ? ms(expireDiffMs, { long: true }) : null,
+      edit_expire_in: expireDiffMs !== null && expireDiffMs >= 60_000 ? ms(expireDiffMs, { long: true }) : "",
+      password: !!link.password,
+      is_http_target: isHttpUrl(link.target),
+      visit_count: link.visit_count.toLocaleString("en-US"),
+      link: getShortURL(link.address, link.domain)
+    }
+  },
+  user_admin: user => {
+    const timestamps = parseTimestamps(user);
+    return {
+      ...user,
+      ...timestamps,
+      links_count: (user.links_count ?? 0).toLocaleString("en-US"),
+      relative_created_at: getTimeAgo(timestamps.created_at),
+      relative_updated_at: getTimeAgo(timestamps.updated_at),
+    }
+  },
+  domain_admin: domain => {
+    const timestamps = parseTimestamps(domain);
+    return {
+      ...domain,
+      ...timestamps,
+      shared: !!domain.shared,
+      links_count: (domain.links_count ?? 0).toLocaleString("en-US"),
+      relative_created_at: getTimeAgo(timestamps.created_at),
+      relative_updated_at: getTimeAgo(timestamps.updated_at),
+    }
+  }
+};
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function removeWww(host) {
+  return host?.replace(/^www\./i, "");
+};
+
+/**
+ * @param { ReturnType<import("express-useragent").default["parse"]> } agent
+ * @returns {string}
+ */
+function getUseragentBrowser(agent) {
+  if (agent.isIE) 
+    return "ie";
+  else if (agent.isEdge)
+    return "edge";
+  else if (agent.isOpera)
+    return "opera";
+  else if (agent.isFirefox)
+    return "firefox";
+  else if (agent.isChrome)
+    return "chrome";
+  else if (agent.isSafari)
+    return "safari";
+  else
+    return "other";
+}
+
+/**
+ * @param { ReturnType<import("express-useragent").default["parse"]> } agent
+ * @returns {string}
+ */
+function getUseragentOS(agent) {
+  if (agent.isWindows)
+    return "windows";
+  else if (agent.isMac && agent.isDesktop)
+    return "macos";
+  else if (agent.isiPhone || agent.isiPad || agent.isiPod)
+    return "ios";
+  else if (agent.isMac && agent.isMobile)
+    return "ios";
+  else if (agent.isAndroid)
+    return "android";
+  else if (agent.isLinux)
+    return "linux";
+  else
+    return "other";
+}
+
+function registerHandlebarsHelpers() {
+  hbs.registerHelper("ifEquals", function(arg1, arg2, options) {
+    return (arg1 === arg2) ? options.fn(this) : options.inverse(this);
+  });
+
+  hbs.registerHelper("json", function(context) {
+    return JSON.stringify(context);
+  });
+  
+  const blocks = {};
+
+  hbs.registerHelper("extend", function(name, context) {
+      let block = blocks[name];
+      if (!block) {
+          block = blocks[name] = [];
+      }
+      block.push(context.fn(this));
+  });
+
+  hbs.registerHelper("block", function(name) {
+      const val = (blocks[name] || []).join("\n");
+      blocks[name] = [];
+      return val;
+  });
+  hbs.registerPartials(path.join(__dirname, "../views/partials"), function (err) {});
+  const customPartialsPath = path.join(__dirname, "../../custom/views/partials");
+  const customPartialsExist = fs.existsSync(customPartialsPath);
+  if (customPartialsExist) {
+    hbs.registerPartials(customPartialsPath, function (err) {});
+  }
+}
+
+// grab custom styles file name from the custom/css folder
+const custom_css_file_names = [];
+const customCSSPath = path.join(__dirname, "../../custom/css");
+const customCSSExists = fs.existsSync(customCSSPath);
+if (customCSSExists) {
+  fs.readdir(customCSSPath, function(error, files) {
+    if (error) {
+      console.warn("Could not read the custom CSS folder:", error);
+    } else {
+      files.forEach(function(file_name) {
+        if (file_name.endsWith(".css")) {
+          custom_css_file_names.push(file_name);
+        }
+      });
+    }
+  })
+}
+
+function getCustomCSSFileNames() {
+  return custom_css_file_names;
+}
+
+module.exports = {
+  addProtocol,
+  customAddressRegex,
+  customAlphabetRegex,
+  CustomError,
+  dateToUTC,
+  deleteCurrentToken,
+  escapeHtml,
+  generateId,
+  generateRandomPassword,
+  getCustomCSSFileNames,
+  getDifferenceFunction,
+  getInitStats,
+  getShortURL,
+  getSiteURL,
+  getStatsPeriods,
+  getUseragentBrowser,
+  getUseragentOS,
+  hashApiKey,
+  isAdmin,
+  isHashedApiKey,
+  isHttpUrl,
+  isLocalDomain,
+  isPrivateHostname,
+  isSafeUrl,
+  isUniqueConstraintError,
+  isUnsafeObjectKey,
+  parseBooleanQuery,
+  parseDatetime,
+  parseTimestamps,
+  preservedURLs,
+  registerHandlebarsHelpers,
+  removeWww,
+  sanitize,
+  setToken,
+  signToken,
+  sleep,
+  statsObjectToArray,
+  timingSafeStringEqual,
+  urlRegex,
+  ...knexUtils,
+}

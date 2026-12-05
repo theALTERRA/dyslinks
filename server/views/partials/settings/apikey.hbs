@@ -1,0 +1,66 @@
+<section id="apikey-wrapper">
+  <h2>API</h2>
+  <p>
+    In addition to this website, you can use the API to create, delete and
+    get shortened URLs. If you're not familiar with API, don't generate the key.
+    DO NOT share this key on the client side of your website.
+    <a href="https://github.com/theALTERRA/dyslinks" target="_blank" rel="noopener noreferrer">
+      Read docs.
+    </a>
+  </p>
+  {{#if new_apikey}}
+    <div id="apikey">
+      <div class="clipboard small">
+        <button
+          type="button"
+          aria-label="Copy API key"
+          data-action="copy-link"
+          data-url="{{new_apikey}}"
+          data-sensitive="true"
+          data-toast-message="Copied API key"
+        >
+          {{> icons/copy}}
+        </button>
+        {{> icons/check}}
+      </div>
+      <button
+        type="button"
+        class="apikey-copy-btn"
+        data-action="copy-link"
+        data-url="{{new_apikey}}"
+        data-sensitive="true"
+        data-toast-message="Copied API key"
+        aria-label="Copy API key"
+      >
+        <code>{{new_apikey}}</code>
+      </button>
+      <p class="success" role="status">Copy this API key now — for security, it will not be shown again.</p>
+      {{#if error}}
+        <p class="error" role="alert">{{error}}</p>
+      {{/if}}
+    </div>
+  {{else if user.apikey}}
+    <div id="apikey">
+      <p>An API key is active. Regenerating will immediately revoke the previous key.</p>
+      {{#if error}}
+        <p class="error" role="alert">{{error}}</p>
+      {{/if}}
+    </div>
+  {{else if error}}
+    <div id="apikey">
+      <p class="error" role="alert">{{error}}</p>
+    </div>
+  {{/if}}
+  <form
+    hx-post="/api/auth/apikey"
+    id="generate-apikey"
+    hx-target="#apikey-wrapper"
+    hx-swap="outerHTML"
+  >
+    <button type="submit" class="secondary">
+      <span>{{> icons/zap}}</span>
+      <span>{{> icons/spinner}}</span>
+      {{#if user.apikey}}Reg{{else}}G{{/if}}enerate key
+    </button>
+  </form>
+</section>

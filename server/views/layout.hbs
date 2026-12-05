@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="text-scale" content="scale">
+  <link rel="icon" type="image/svg+xml" href="/images/logo.svg?v=3" />
+  <link rel="apple-touch-icon" href="/images/logo.svg?v=3" />
+  <link rel="mask-icon" href="/images/logo.svg?v=3" color="#8b5cf6" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="theme-color" content="#fafafa" />
+  <link rel="preload" href="/fonts/inter-latin-variable.woff2" as="font" type="font/woff2" crossorigin />
+  <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false}'>
+  <meta property="og:url" content="https://{{default_domain}}" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="{{site_name}}" />
+  <meta property="og:description" content="Free & Open Source Modern URL Shortener" />
+  <meta name="twitter:url" content="https://{{default_domain}}" />
+  <meta name="twitter:title" content="{{site_name}}" />
+  <meta name="twitter:description" content="Free & Open Source Modern URL Shortener" />
+  <meta name="description" content="{{site_name}} is a free and open source URL shortener with custom domains and stats." />
+  <title>{{site_name}} | {{title}}</title>
+  <script src="/scripts/theme.js?v={{app_version}}"></script>
+  <link rel="stylesheet" href="/css/styles.css?v={{app_version}}">
+  {{#each custom_styles}}
+    <link rel="stylesheet" href="/css/{{this}}">
+  {{/each}}
+  {{{block "stylesheets"}}}
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <div class="main-wrapper">
+    {{{body}}}
+  </div>
+  <div id="app-tooltip" class="app-tooltip" popover="hint" role="tooltip"></div>
+  <div id="app-toast" class="app-toast" popover="manual" role="status" aria-live="polite" aria-atomic="true">
+    <span class="app-toast-dot" aria-hidden="true"></span>
+    <span id="app-toast-message"></span>
+  </div>
+  <div id="live-announcer" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+
+  <script defer src="/libs/htmx.min.js"></script>
+  <script defer src="/scripts/main.js?v={{app_version}}"></script>
+  {{{block "scripts"}}}
+</body>
+</html>

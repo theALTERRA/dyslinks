@@ -1,0 +1,62 @@
+<form id="login-signup" class="signup" hx-post="/api/auth/signup" hx-swap="outerHTML">
+  <h1 class="auth-form-title">Create an account</h1>
+  <div class="field {{#if errors.email}}error{{/if}}">
+    <label for="email">Email address</label>
+    <input
+      name="email"
+      id="email"
+      type="email"
+      inputmode="email"
+      autofocus
+      required
+      autocomplete="email"
+      placeholder="Email address..."
+      hx-preserve="true"
+      {{#if errors.email}}aria-invalid="true" aria-describedby="email-error"{{/if}}
+    />
+    {{#if errors.email}}<p id="email-error" class="error" role="alert">{{errors.email}}</p>{{/if}}
+  </div>
+  <div class="field {{#if errors.password}}error{{/if}}">
+    <label for="password">Password</label>
+    <div class="password-input-wrapper">
+      <input
+        name="password"
+        id="password"
+        type="password"
+        required
+        autocomplete="new-password"
+        placeholder="Password..."
+        hx-preserve="true"
+        {{#if errors.password}}aria-invalid="true" aria-describedby="password-error"{{/if}}
+      />
+      <button
+        type="button"
+        class="password-toggle"
+        data-action="toggle-password"
+        aria-label="Show password"
+        aria-pressed="false"
+      >
+        <span class="icon-show">{{> icons/eye}}</span>
+        <span class="icon-hide">{{> icons/eye_off}}</span>
+      </button>
+    </div>
+    {{#if errors.password}}<p id="password-error" class="error" role="alert">{{errors.password}}</p>{{/if}}
+  </div>
+  <div class="buttons-wrapper">
+    <button type="submit" class="primary signup full">
+      <span>{{> icons/new_user}}</span>
+      <span>{{> icons/spinner}}</span>
+      Sign up
+    </button>
+  </div>
+  {{#unless errors}}
+    {{#if error}}
+      <p class="error" role="alert">{{error}}</p>
+    {{/if}}
+  {{/unless}}
+  <div class="auth-links">
+    <p class="auth-switch">
+      Already have an account? <a href="/login">Log in</a>
+    </p>
+  </div>
+</form>

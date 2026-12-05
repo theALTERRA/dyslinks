@@ -1,0 +1,15 @@
+.env
+.vscode/
+.idea/
+logs
+node_modules/
+dump.rdb
+docs/api/static
+**/.DS_Store
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+db/*
+!db/.gitkeep
+.agents/
+skills-lock.json

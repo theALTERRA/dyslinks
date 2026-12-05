@@ -1,0 +1,24 @@
+{{#unless links}}
+  {{#ifEquals links.length 0}}
+    <tr class="no-data">
+      <td colspan="5">
+        <div class="empty-state">
+          <div class="empty-state-icon" aria-hidden="true">
+            {{> icons/link}}
+          </div>
+          <p class="empty-state-title">No links found</p>
+          <p class="empty-state-subtitle">No shortened links match the current filters.</p>
+        </div>
+      </td>
+    </tr>
+  {{else}}
+    <tr class="loading-placeholder">
+      <td colspan="5">
+        <span class="loading-inline" role="status">
+          {{> icons/spinner}}
+          Loading links...
+        </span>
+      </td>
+    </tr>
+  {{/ifEquals}}
+{{/unless}}
