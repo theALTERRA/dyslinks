@@ -2,12 +2,22 @@ const { RedisStore: RateLimitRedisStore } = require("rate-limit-redis");
 const { rateLimit: expressRateLimit, ipKeyGenerator } = require("express-rate-limit");
 const { validationResult } = require("express-validator");
 
-const { CustomError } = require("../utils");
+const { ROLES } = require("../consts");
+const utils = require("../utils");
 const query = require("../queries");
 const redis = require("../redis");
 const env = require("../env");
 
+const { CustomError } = utils;
+
+const ADVANCED_SHORTENER_FIELDS = ["domain", "customurl", "password", "expire_in", "description"];
+const memoryRateLimiters = new Map();
+
 function error(error, req, res, _next) {
+  if (res.headersSent) {
+    return _next(error);
+  }
+
   if (!(error instanceof CustomError)) {
     console.error(error);
   } else if (env.isDev) {
@@ -49,6 +59,13 @@ function verify(req, res, next) {
     res.locals.errors[field] = e.msg;
   });
 
+  if (
+    req.viewTemplate === "partials/shortener" &&
+    ADVANCED_SHORTENER_FIELDS.some(field => Boolean(res.locals.errors[field]))
+  ) {
+    res.locals.show_advanced = true;
+  }
+
   throw new CustomError(error, 400);
 }
 
@@ -81,10 +98,25 @@ function parseQuery(req, res, next) {
     return res.status(400).json({ error: "domain query is not valid." });
   }
 
+  if (
+    typeof req.query.user !== "undefined" &&
+    typeof req.query.user !== "string"
+  ) {
+    return res.status(400).json({ error: "user query is not valid." });
+  }
+
+  if (
+    typeof req.query.role !== "undefined" &&
+    (typeof req.query.role !== "string" ||
+      (req.query.role !== "" && req.query.role !== ROLES.USER && req.query.role !== ROLES.ADMIN))
+  ) {
+    return res.status(400).json({ error: "role query is not valid." });
+  }
+
   const parsedLimit = parseInt(req.query.limit, 10);
   const parsedSkip = parseInt(req.query.skip, 10);
   const limit = Number.isNaN(parsedLimit) ? 10 : Math.min(Math.max(parsedLimit, 1), 50);
-  const skip = Number.isNaN(parsedSkip) ? 0 : Math.max(parsedSkip, 0);
+  const skip = Number.isNaN(parsedSkip) ? 0 : Math.min(Math.max(parsedSkip, 0), 1_000_000);
 
   req.context = {
     limit,
@@ -100,8 +132,8 @@ function verifyOrigin(req, res, next) {
     return next();
   }
 
-  // Only enforce same-origin check when authenticating via session cookie (not API key)
-  if (!req.cookies?.token || req.headers["x-api-key"]) {
+  const isAuthRoute = /^\/api(?:\/v2)?\/auth(?:\/|\?|$)/i.test(req.originalUrl || "");
+  if (req.headers["x-api-key"] && !isAuthRoute) {
     return next();
   }
 
@@ -115,38 +147,46 @@ function verifyOrigin(req, res, next) {
 
   const trustProxyFn = req.app.get("trust proxy fn");
   const isTrustedProxy = typeof trustProxyFn === "function" && trustProxyFn(req.socket?.remoteAddress, 0);
-  const forwardedHost = isTrustedProxy ? req.headers["x-forwarded-host"] : null;
+  const rawForwardedHost = isTrustedProxy ? req.headers["x-forwarded-host"] : null;
+  const forwardedHost = rawForwardedHost
+    ? String(rawForwardedHost).split(",").map(h => h.trim()).filter(Boolean).pop()
+    : null;
   const defaultDomain = env.DEFAULT_DOMAIN.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
   const allowedHosts = new Set(
     [defaultDomain, forwardedHost, req.headers.host]
       .filter(Boolean)
-      .flatMap(h => String(h).split(","))
-      .map(h => h.trim().toLowerCase())
+      .map(h => String(h).trim().toLowerCase())
       .filter(Boolean)
   );
+  const requireHttps = env.isProd && !utils.isLocalDomain(env.DEFAULT_DOMAIN);
+
+  const isAllowedUrl = (rawUrl) => {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+      if (requireHttps && parsed.protocol !== "https:") return false;
+      return allowedHosts.has(parsed.host.toLowerCase());
+    } catch {
+      return false;
+    }
+  };
 
   if (originHeader) {
-    try {
-      const originHost = new URL(originHeader).host.toLowerCase();
-      if (!allowedHosts.has(originHost)) {
-        return next(new CustomError("Forbidden cross-origin request.", 403));
-      }
-      return next();
-    } catch {
+    if (!isAllowedUrl(originHeader)) {
       return next(new CustomError("Forbidden cross-origin request.", 403));
     }
+    return next();
+  }
+
+  if (!req.cookies?.token) {
+    return next();
   }
 
   if (refererHeader) {
-    try {
-      const refererHost = new URL(refererHeader).host.toLowerCase();
-      if (!allowedHosts.has(refererHost)) {
-        return next(new CustomError("Forbidden cross-origin request.", 403));
-      }
-      return next();
-    } catch {
+    if (!isAllowedUrl(refererHeader)) {
       return next(new CustomError("Forbidden cross-origin request.", 403));
     }
+    return next();
   }
 
   if (secFetchSite === "same-origin") {
@@ -162,15 +202,23 @@ function rateLimit(params) {
       return next();
     }
   }
-  
+
+  const cacheKey = !env.REDIS_ENABLED && params.key
+    ? `${params.key}:${params.window}:${params.limit}:${params.user || ""}`
+    : null;
+
+  if (cacheKey && memoryRateLimiters.has(cacheKey)) {
+    return memoryRateLimiters.get(cacheKey);
+  }
+
   let store = undefined;
   if (env.REDIS_ENABLED) {
     store = new RateLimitRedisStore({
       sendCommand: (...args) => redis.client.call(...args),
     })
   }
-  
-  return expressRateLimit({
+
+  const limiter = expressRateLimit({
     windowMs: params.window * 1000,
     skipSuccessfulRequests: !!params.skipSuccess,
     skipFailedRequests: !!params.skipFailed,
@@ -206,6 +254,12 @@ function rateLimit(params) {
       throw new CustomError(options.message, options.statusCode);
     },
   });
+
+  if (cacheKey) {
+    memoryRateLimiters.set(cacheKey, limiter);
+  }
+
+  return limiter;
 }
 
 // redirect to create admin page if the dyslinks instance is ran for the first time

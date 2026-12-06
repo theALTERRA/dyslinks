@@ -3,6 +3,10 @@ const { ROLES } = require("../consts");
 async function createUserTable(knex) {
   const hasTable = await knex.schema.hasTable("users");
   if (!hasTable) {
+    const { driverName } = knex.client;
+    const isSQLite = driverName === "sqlite3" || driverName === "better-sqlite3";
+    const hasDomainsTable = await knex.schema.hasTable("domains");
+
     await knex.schema.createTable("users", table => {
       table.increments("id").primary();
       table.string("apikey");
@@ -14,7 +18,8 @@ async function createUserTable(knex) {
         .integer("banned_by_id")
         .unsigned()
         .references("id")
-        .inTable("users");
+        .inTable("users")
+        .onDelete("SET NULL");
       table
         .string("email")
         .unique()
@@ -41,6 +46,15 @@ async function createUserTable(knex) {
         .defaultTo(0);
       table.string("oidc_issuer");
       table.string("oidc_sub");
+      if (hasDomainsTable || isSQLite) {
+        table
+          .integer("default_domain_id")
+          .unsigned()
+          .nullable()
+          .references("id")
+          .inTable("domains")
+          .onDelete("SET NULL");
+      }
       table.timestamps(false, true);
     });
   }

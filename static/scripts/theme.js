@@ -37,6 +37,7 @@
     const tooltip = resolved === "dark" ? "Switch to light mode" : "Switch to dark mode";
     buttons.forEach(function (btn) {
       btn.setAttribute("data-tooltip", tooltip);
+      btn.setAttribute("aria-label", tooltip);
     });
   }
 

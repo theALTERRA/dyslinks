@@ -29,26 +29,36 @@ const createLink = [
     .exists({ values: "falsy" })
     .withMessage("Target is missing.")
     .isString()
+    .bail()
     .trim()
     .isLength({ min: 1, max: 2040 })
     .withMessage("Maximum URL length is 2040.")
+    .bail()
     .customSanitizer(utils.addProtocol)
+    .isLength({ max: 2040 })
+    .withMessage("Maximum URL length is 2040.")
+    .bail()
     .custom(value => utils.isSafeUrl(value, { allowCustomProtocols: true }))
     .withMessage("URL is not valid.")
-    .custom(value => (utils.removeWww(URL.parse(value)?.host) || "").toLowerCase() !== env.DEFAULT_DOMAIN.toLowerCase())
+    .bail()
+    .custom(value => utils.normalizeHostname(URL.parse(value)?.host) !== utils.normalizeHostname(env.DEFAULT_DOMAIN))
     .withMessage(`${env.DEFAULT_DOMAIN} URLs are not allowed.`),
   body("password")
     .optional({ values: "falsy" })
     .custom(checkUser)
     .withMessage("Only users can use this field.")
+    .bail()
     .isString()
+    .bail()
     .isLength({ min: 6, max: 64 })
     .withMessage("Password length must be between 6 and 64."),
   body("customurl")
     .optional({ values: "falsy" })
     .custom(checkUser)
     .withMessage("Only users can use this field.")
+    .bail()
     .isString()
+    .bail()
     .trim()
     .isLength({ min: 1, max: 64 })
     .withMessage("Custom URL length must be between 1 and 64.")
@@ -60,42 +70,57 @@ const createLink = [
     .optional({ values: "null" })
     .custom(checkUser)
     .withMessage("Only users can use this field.")
-    .isBoolean()
+    .bail()
+    .customSanitizer(sanitizeCheckbox)
+    .isBoolean({ strict: true })
     .withMessage("Reuse must be boolean."),
   body("description")
     .optional({ values: "falsy" })
     .isString()
+    .bail()
     .trim()
     .isLength({ min: 1, max: 2040 })
     .withMessage("Description length must be between 1 and 2040."),
   body("expire_in")
     .optional({ values: "falsy" })
     .isString()
+    .bail()
     .trim()
     .custom((value, { req }) => {
       req.rawExpireIn = value;
       try {
-        return !!ms(value);
+        const parsed = ms(value);
+        return Number.isFinite(parsed);
       } catch {
         return false;
       }
     })
     .withMessage("Expire format is invalid. Valid examples: 1m, 8h, 42 days.")
+    .bail()
     .customSanitizer(ms)
-    .custom(value => value >= ms("1m"))
-    .withMessage("Expire time should be more than 1 minute.")
+    .custom(value => {
+      if (!Number.isFinite(value) || value < ms("1m") || value > ms("100y")) {
+        return false;
+      }
+      const expireDate = addMilliseconds(new Date(), value);
+      return Number.isFinite(expireDate.getTime()) && expireDate.getUTCFullYear() <= 9999;
+    })
+    .withMessage("Expire time must be between 1 minute and 100 years.")
+    .bail()
     .customSanitizer(value => utils.dateToUTC(addMilliseconds(new Date(), value))),
   body("domain")
     .optional({ values: "falsy" })
+    .isString()
+    .withMessage("Domain should be string.")
+    .bail()
     .customSanitizer((value, { req }) => {
       req.domainExplicit = true;
-      return String(value).trim().toLowerCase() === env.DEFAULT_DOMAIN.toLowerCase() ? null : value;
+      const normalized = utils.normalizeHostname(value);
+      return !normalized || normalized === utils.normalizeHostname(env.DEFAULT_DOMAIN) ? null : normalized;
     })
     .custom(checkUser)
     .withMessage("Only users can use this field.")
-    .isString()
-    .withMessage("Domain should be string.")
-    .customSanitizer(value => value.trim().toLowerCase())
+    .bail()
     .custom(async (address, { req }) => {
       const domain = await query.domain.find({ address });
       const canUseOwn = !env.DISALLOW_CUSTOM_DOMAINS || req.user.admin;
@@ -111,22 +136,30 @@ const editLink = [
   body("target")
     .optional({ values: "falsy" })
     .isString()
+    .bail()
     .trim()
     .isLength({ min: 1, max: 2040 })
     .withMessage("Maximum URL length is 2040.")
+    .bail()
     .customSanitizer(utils.addProtocol)
+    .isLength({ max: 2040 })
+    .withMessage("Maximum URL length is 2040.")
+    .bail()
     .custom(value => utils.isSafeUrl(value, { allowCustomProtocols: true }))
     .withMessage("URL is not valid.")
-    .custom(value => (utils.removeWww(URL.parse(value)?.host) || "").toLowerCase() !== env.DEFAULT_DOMAIN.toLowerCase())
+    .bail()
+    .custom(value => utils.normalizeHostname(URL.parse(value)?.host) !== utils.normalizeHostname(env.DEFAULT_DOMAIN))
     .withMessage(`${env.DEFAULT_DOMAIN} URLs are not allowed.`),
   body("password")
     .optional({ values: "falsy" })
     .isString()
+    .bail()
     .isLength({ min: 6, max: 64 })
     .withMessage("Password length must be between 6 and 64."),
   body("address")
     .optional({ values: "falsy" })
     .isString()
+    .bail()
     .trim()
     .isLength({ min: 1, max: 64 })
     .withMessage("Custom URL length must be between 1 and 64.")
@@ -137,23 +170,34 @@ const editLink = [
   body("expire_in")
     .optional({ values: "falsy" })
     .isString()
+    .bail()
     .trim()
     .custom((value, { req }) => {
       req.rawExpireIn = value;
       try {
-        return !!ms(value);
+        const parsed = ms(value);
+        return Number.isFinite(parsed);
       } catch {
         return false;
       }
     })
     .withMessage("Expire format is invalid. Valid examples: 1m, 8h, 42 days.")
+    .bail()
     .customSanitizer(ms)
-    .custom(value => value >= ms("1m"))
-    .withMessage("Expire time should be more than 1 minute.")
+    .custom(value => {
+      if (!Number.isFinite(value) || value < ms("1m") || value > ms("100y")) {
+        return false;
+      }
+      const expireDate = addMilliseconds(new Date(), value);
+      return Number.isFinite(expireDate.getTime()) && expireDate.getUTCFullYear() <= 9999;
+    })
+    .withMessage("Expire time must be between 1 minute and 100 years.")
+    .bail()
     .customSanitizer(value => utils.dateToUTC(addMilliseconds(new Date(), value))),
   body("description")
     .optional({ values: "falsy" })
     .isString()
+    .bail()
     .trim()
     .isLength({ min: 0, max: 2040 })
     .withMessage("Description length must be between 0 and 2040."),
@@ -166,6 +210,7 @@ const redirectProtected = [
   body("password", "Password is invalid.")
     .exists({ values: "falsy" })
     .isString()
+    .bail()
     .isLength({ min: 3, max: 64 })
     .withMessage("Password length must be between 3 and 64."),
   param("id", "ID is invalid.")
@@ -176,30 +221,40 @@ const redirectProtected = [
 const addDomain = [
   body("address", "Domain is not valid.")
     .exists({ values: "falsy" })
+    .isString()
+    .bail()
+    .trim()
     .isLength({ min: 3, max: 64 })
     .withMessage("Domain length must be between 3 and 64.")
-    .trim()
+    .bail()
     .customSanitizer(utils.addProtocol)
     .custom(value => utils.urlRegex.test(value))
+    .bail()
     .customSanitizer(value => {
       const parsed = URL.parse(value);
-      return utils.removeWww(parsed?.hostname || parsed?.href || value);
+      return utils.normalizeHostname(parsed?.hostname || parsed?.href || value);
     })
     .custom(value => !utils.isPrivateHostname(value))
     .withMessage("Domain is not valid.")
-    .custom(value => value.toLowerCase() !== env.DEFAULT_DOMAIN.toLowerCase())
+    .bail()
+    .custom(value => value !== utils.normalizeHostname(env.DEFAULT_DOMAIN))
     .withMessage("You can't use the default domain.")
+    .bail()
     .custom(async value => {
-      const domain = await query.domain.find({ address: value.toLowerCase() });
+      const domain = await query.domain.find({ address: value });
       if (domain) return Promise.reject();
     })
     .withMessage("You can't add this domain."),
   body("homepage")
     .optional({ values: "falsy" })
     .isString()
+    .bail()
     .trim()
     .isLength({ min: 1, max: 2040 })
+    .bail()
     .customSanitizer(utils.addProtocol)
+    .isLength({ max: 2040 })
+    .bail()
     .custom(value => utils.isSafeUrl(value, { allowCustomProtocols: false }))
     .withMessage("Homepage is not valid.")
 ];
@@ -207,17 +262,22 @@ const addDomain = [
 const addDomainAdmin = [
   body("address", "Domain is not valid.")
     .exists({ values: "falsy" })
+    .isString()
+    .bail()
+    .trim()
     .isLength({ min: 3, max: 64 })
     .withMessage("Domain length must be between 3 and 64.")
-    .trim()
+    .bail()
     .customSanitizer(utils.addProtocol)
     .custom(value => utils.urlRegex.test(value))
+    .bail()
     .customSanitizer(value => {
       const parsed = URL.parse(value);
-      return utils.removeWww(parsed?.hostname || parsed?.href || value);
+      return utils.normalizeHostname(parsed?.hostname || parsed?.href || value);
     })
-    .custom(value => value.toLowerCase() !== env.DEFAULT_DOMAIN.toLowerCase())
+    .custom(value => value !== utils.normalizeHostname(env.DEFAULT_DOMAIN))
     .withMessage("You can't add the default domain.")
+    .bail()
     .custom(async value => {
       const domain = await query.domain.find({ address: value });
       if (domain) return Promise.reject();
@@ -226,9 +286,13 @@ const addDomainAdmin = [
   body("homepage")
     .optional({ values: "falsy" })
     .isString()
+    .bail()
     .trim()
     .isLength({ min: 1, max: 2040 })
+    .bail()
     .customSanitizer(utils.addProtocol)
+    .isLength({ max: 2040 })
+    .bail()
     .custom(value => utils.isSafeUrl(value, { allowCustomProtocols: false }))
     .withMessage("Homepage is not valid."),
   body("banned")
@@ -244,7 +308,7 @@ const addDomainAdmin = [
 const toggleShareDomain = [
   param("id", "ID is invalid.")
     .exists({ values: "falsy" })
-    .isNumeric()
+    .isInt({ min: 1 })
 ];
 
 const removeDomain = [
@@ -256,7 +320,7 @@ const removeDomain = [
 const removeDomainAdmin = [
   param("id", "ID is invalid.")
     .exists({ values: "falsy" })
-    .isNumeric(),
+    .isInt({ min: 1 }),
   queryValidator("links")
     .optional({ values: "null" })
     .customSanitizer(sanitizeCheckbox)
@@ -281,6 +345,7 @@ const bulkDeleteLinks = [
     .optional({ values: "falsy" })
     .isString()
     .withMessage("Domain should be a string.")
+    .bail()
     .trim()
     .isLength({ max: 255 })
     .withMessage("Domain is too long."),
@@ -288,6 +353,7 @@ const bulkDeleteLinks = [
     .optional({ values: "falsy" })
     .isString()
     .withMessage("Search should be a string.")
+    .bail()
     .trim()
     .isLength({ max: 2040 })
     .withMessage("Search is too long."),
@@ -326,20 +392,35 @@ const reportLink = [
   body("link", "No link has been provided.")
     .exists({ values: "falsy" })
     .isString()
+    .bail()
     .trim()
     .isLength({ min: 1, max: 2040 })
+    .bail()
     .customSanitizer(utils.addProtocol)
-    .custom(value => {
-      if (/[\u0000-\u001F\u007F]/.test(value)) return false;
+    .isLength({ max: 2040 })
+    .bail()
+    .custom(async value => {
+      if (/[\u0000-\u001F\u007F]/.test(value)) return Promise.reject();
+      let parsed;
       try {
-        const parsed = new URL(value);
-        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-        return (utils.removeWww(parsed.host) || "").toLowerCase() === env.DEFAULT_DOMAIN.toLowerCase();
+        parsed = new URL(value);
       } catch {
-        return false;
+        return Promise.reject();
       }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return Promise.reject();
+      }
+      const normalizedHost = utils.normalizeHostname(parsed.host);
+      if (normalizedHost === utils.normalizeHostname(env.DEFAULT_DOMAIN)) {
+        return true;
+      }
+      const domain = normalizedHost ? await query.domain.find({ address: normalizedHost }) : null;
+      if (!domain) {
+        return Promise.reject();
+      }
+      return true;
     })
-    .withMessage(`You can only report a ${env.DEFAULT_DOMAIN} link.`)
+    .withMessage("You can only report a link hosted on this service.")
 ];
 
 const banLink = [
@@ -367,7 +448,7 @@ const banLink = [
 const banUser = [
   param("id", "ID is invalid.")
     .exists({ values: "falsy" })
-    .isNumeric(),
+    .isInt({ min: 1 }),
   body("links", '"links" should be a boolean.')
     .optional({ values: "null" })
     .customSanitizer(sanitizeCheckbox)
@@ -381,7 +462,7 @@ const banUser = [
 const banDomain = [
   param("id", "ID is invalid.")
     .exists({ values: "falsy" })
-    .isNumeric(),
+    .isInt({ min: 1 }),
   body("links", '"links" should be a boolean.')
     .optional({ values: "null" })
     .customSanitizer(sanitizeCheckbox)
@@ -395,14 +476,20 @@ const banDomain = [
 const createUser = [
   body("password", "Password is not valid.")
     .exists({ values: "falsy" })
+    .isString()
+    .bail()
     .isLength({ min: 8, max: 64 })
     .withMessage("Password length must be between 8 and 64."),
   body("email", "Email is not valid.")
     .exists({ values: "falsy" })
+    .isString()
+    .bail()
     .trim()
     .isLength({ min: 1, max: 255 })
     .withMessage("Email length must be max 255.")
     .isEmail()
+    .bail()
+    .customSanitizer(value => value.toLowerCase())
     .custom(async (value, { req }) => {
       const user = await query.user.find({ email: value });
       if (user) 
@@ -411,6 +498,8 @@ const createUser = [
     .withMessage("User already exists."),
   body("role", "Role is not valid.")
     .optional({ values: "falsy" })
+    .isString()
+    .bail()
     .trim()
     .isIn([ROLES.USER, ROLES.ADMIN]),
   body("verified")
@@ -436,14 +525,19 @@ const getStats = [
 const signup = [
   body("password", "Password is not valid.")
     .exists({ values: "falsy" })
+    .isString()
+    .bail()
     .isLength({ min: 8, max: 64 })
     .withMessage("Password length must be between 8 and 64."),
   body("email", "Email is not valid.")
     .exists({ values: "falsy" })
+    .isString()
+    .bail()
     .trim()
     .isLength({ min: 0, max: 255 })
     .withMessage("Email length must be max 255.")
     .isEmail()
+    .customSanitizer(value => value.toLowerCase())
 ];
 
 const signupEmailTaken = [
@@ -452,6 +546,10 @@ const signupEmailTaken = [
     next();
   },
   body("email", "Email is not valid.")
+    .isString()
+    .bail()
+    .trim()
+    .customSanitizer(value => value.toLowerCase())
     .custom(async (value, { req }) => {
       const user = await query.user.find({ email: value });
 
@@ -476,36 +574,50 @@ const signupEmailTaken = [
 const login = [
   body("password", "Password is not valid.")
     .exists({ values: "falsy" })
+    .isString()
+    .bail()
     .isLength({ min: 8, max: 64 })
     .withMessage("Password length must be between 8 and 64."),
   body("email", "Email is not valid.")
     .exists({ values: "falsy" })
+    .isString()
+    .bail()
     .trim()
     .isLength({ min: 1, max: 255 })
     .withMessage("Email length must be max 255.")
     .isEmail()
+    .customSanitizer(value => value.toLowerCase())
 ];
 
 const createAdmin = [
   body("password", "Password is not valid.")
     .exists({ values: "falsy" })
+    .isString()
+    .bail()
     .isLength({ min: 8, max: 64 })
     .withMessage("Password length must be between 8 and 64."),
   body("email", "Email is not valid.")
     .exists({ values: "falsy" })
+    .isString()
+    .bail()
     .trim()
     .isLength({ min: 0, max: 255 })
     .withMessage("Email length must be max 255.")
     .isEmail()
+    .customSanitizer(value => value.toLowerCase())
 ];
 
 const changePassword = [
   body("currentpassword", "Password is not valid.")
     .exists({ values: "falsy" })
+    .isString()
+    .bail()
     .isLength({ min: 8, max: 64 })
     .withMessage("Password length must be between 8 and 64."),
   body("newpassword", "Password is not valid.")
     .exists({ values: "falsy" })
+    .isString()
+    .bail()
     .isLength({ min: 8, max: 64 })
     .withMessage("Password length must be between 8 and 64.")
 ];
@@ -513,34 +625,48 @@ const changePassword = [
 const changeEmail = [
   body("password", "Password is not valid.")
     .exists({ values: "falsy" })
+    .isString()
+    .bail()
     .isLength({ min: 8, max: 64 })
     .withMessage("Password length must be between 8 and 64."),
   body("email", "Email address is not valid.")
     .exists({ values: "falsy" })
+    .isString()
+    .bail()
     .trim()
     .isLength({ min: 1, max: 255 })
     .withMessage("Email length must be max 255.")
     .isEmail()
+    .customSanitizer(value => value.toLowerCase())
 ];
 
 const resetPassword = [
   body("email", "Email is not valid.")
     .exists({ values: "falsy" })
+    .isString()
+    .bail()
     .trim()
     .isLength({ min: 0, max: 255 })
     .withMessage("Email length must be max 255.")
     .isEmail()
+    .customSanitizer(value => value.toLowerCase())
 ];
 
 const newPassword = [
   body("reset_password_token", "Reset password token is invalid.")
     .exists({ values: "falsy" })
+    .isString()
+    .bail()
     .isUUID(),
   body("new_password", "Password is not valid.")
     .exists({ values: "falsy" })
+    .isString()
+    .bail()
     .isLength({ min: 8, max: 64 })
     .withMessage("Password length must be between 8 and 64."),
   body("repeat_password", "Password is not valid.")
+    .isString()
+    .bail()
     .custom((repeat_password, { req }) => {
       return repeat_password === req.body.new_password;
     })
@@ -550,6 +676,8 @@ const newPassword = [
 const deleteUser = [
   body("password", "Password is not valid.")
     .exists({ values: "falsy" })
+    .isString()
+    .bail()
     .isLength({ min: 8, max: 64 })
     .custom(async (password, { req }) => {
       const isMatch = await bcrypt.compare(password, req.user.password);
@@ -561,7 +689,7 @@ const deleteUser = [
 const deleteUserByAdmin = [
   param("id", "ID is invalid.")
     .exists({ values: "falsy" })
-    .isNumeric()
+    .isInt({ min: 1 })
 ];
 
 async function bannedDomain(domain) {
@@ -612,9 +740,10 @@ const setDefaultDomain = [
     .optional({ values: "falsy" })
     .isString()
     .withMessage("Domain should be string.")
+    .bail()
     .customSanitizer(value => {
-      const normalized = value.trim().toLowerCase();
-      return !normalized || normalized === env.DEFAULT_DOMAIN.toLowerCase() ? null : normalized;
+      const normalized = utils.normalizeHostname(value);
+      return !normalized || normalized === utils.normalizeHostname(env.DEFAULT_DOMAIN) ? null : normalized;
     })
     .custom(async (address, { req }) => {
       if (!address) {

@@ -161,6 +161,7 @@ async function getAdmin(req, res) {
 
 async function ban(req, res) {
   const { id } = req.params;
+  const body = req.body || {};
 
   const update = {
     banned_by_id: req.user.id,
@@ -186,19 +187,27 @@ async function ban(req, res) {
     throw new CustomError("User has been banned already.", 400);
   }
 
+  let userDomains = [];
+  if (body.domains) {
+    userDomains = await query.domain.get({ user_id: id });
+  }
+
   const tasks = [];
 
   // 2. ban user (invalidate active sessions and revoke API key)
   tasks.push(query.user.update({ id }, { ...update, apikey: null }, { increments: ["token_version"] }));
   
   // 3. ban user links
-  if (req.body.links) {
+  if (body.links) {
     tasks.push(query.link.update({ user_id: id }, update));
   }
   
-  // 4. ban user domains
-  if (req.body.domains) {
+  // 4. ban user domains and clear default_domain_id references
+  if (body.domains) {
     tasks.push(query.domain.update({ user_id: id }, { ...update, shared: false }));
+    for (const domain of userDomains) {
+      tasks.push(query.user.clearDefaultDomain(domain.id));
+    }
   }
 
   // 5. wait for all tasks to finish
@@ -220,12 +229,30 @@ async function ban(req, res) {
 }
 
 async function create(req, res) {
+  const { email, password: rawPassword, role, verified, banned, verification_email } = req.body;
   const salt = await bcrypt.genSalt(12);
-  req.body.password = await bcrypt.hash(req.body.password, salt);
+  const password = await bcrypt.hash(rawPassword, salt);
 
-  const user = await query.user.create(req.body);
+  let user;
+  try {
+    user = await query.user.create({
+      email: String(email).trim().toLowerCase(),
+      password,
+      role,
+      verified,
+      banned,
+      verification_email,
+    });
+  } catch (err) {
+    if (utils.isUniqueConstraintError(err)) {
+      const error = "User already exists.";
+      res.locals.errors = { email: error };
+      throw new CustomError(error, 400);
+    }
+    throw err;
+  }
 
-  if (env.MAIL_ENABLED && req.body.verification_email && !user.banned && !user.verified) {
+  if (env.MAIL_ENABLED && verification_email && !user.banned && !user.verified) {
     await mail.verification(user);
   }
 

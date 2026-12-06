@@ -35,7 +35,7 @@
 
 ## Quick Start (Docker Compose)
 
-Multi-arch images (`linux/amd64`, `linux/arm64`) are published to `ghcr.io/thealterra/dyslinks:latest` (and semver tags such as `:1.4.6`).
+Multi-arch images (`linux/amd64`, `linux/arm64`) are published to `ghcr.io/thealterra/dyslinks:latest` (and semver tags such as `:2.1.0`).
 
 ### 1. Download `docker-compose.yml` & create `.env`
 
@@ -65,7 +65,7 @@ Available stacks:
 | **PostgreSQL + Redis** *(recommended)* | `docker compose -f docker-compose.postgres.yml up -d` |
 | **MariaDB + Redis** | `docker compose -f docker-compose.mariadb.yml up -d` |
 
-Database migrations run automatically on startup. Set `HOST_PORT=8080` in `.env` if port `3000` is in use.
+Database migrations run automatically on startup. By default, Compose binds to `127.0.0.1:3000` (loopback only, for a local reverse proxy); set `HOST_PORT=8080` or `HOST_BIND=0.0.0.0` in `.env` to customize.
 
 ### 3. Put behind HTTPS & create admin
 
@@ -232,7 +232,7 @@ custom/
 
 ## Local Development
 
-Requires **Node.js 22.12+** (Node 26 LTS recommended).
+Requires **Node.js 24+** (Node 26 LTS recommended).
 
 ```bash
 npm ci --ignore-scripts

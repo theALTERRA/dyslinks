@@ -143,13 +143,9 @@ function createViewsChart() {
           label: "Views",
           data,
           tension: 0.3,
-          elements: {
-            point: {
-              pointRadius: 2,
-              pointHoverRadius: 5,
-              pointBackgroundColor: theme.accent
-            }
-          },
+          pointRadius: 2,
+          pointHoverRadius: 5,
+          pointBackgroundColor: theme.accent,
           fill: {
             target: "start",
           },
@@ -169,7 +165,6 @@ function createViewsChart() {
         },
         interaction: {
           intersect: false,
-          usePointStyle: true,
           mode: "index",
         },
         scales: {
@@ -589,9 +584,13 @@ function destroyCharts() {
 }
 
 // create stats charts
-function createCharts() {
+const MAX_CHART_RETRIES = 50;
+function createCharts(attempts) {
+  const retryCount = typeof attempts === "number" ? attempts : 0;
   if (typeof Chart === "undefined") {
-    setTimeout(function () { createCharts(); }, 100);
+    if (retryCount < MAX_CHART_RETRIES) {
+      setTimeout(function () { createCharts(retryCount + 1); }, 100);
+    }
     return;
   }
   if (Chart.defaults && Chart.defaults.font) {

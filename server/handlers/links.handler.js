@@ -1,6 +1,7 @@
 const { differenceInSeconds } = require("date-fns");
 const promisify = require("node:util").promisify;
 const bcrypt = require("bcryptjs");
+const geoip = require("geoip-lite");
 const { isbot } = require("isbot");
 const dns = require("node:dns");
 
@@ -69,9 +70,9 @@ async function getAdmin(req, res) {
     ...(has_domain !== undefined && { domain_id: [has_domain ? "is not" : "is", null] }),
   };
   
-  // if domain is equal to the defualt domain,
-  // it means admins is looking for links with the defualt domain (no custom user domain)
-  if (domain === env.DEFAULT_DOMAIN) {
+  // if domain is equal to the default domain,
+  // it means admins is looking for links with the default domain (no custom user domain)
+  if (typeof domain === "string" && utils.normalizeHostname(domain) === utils.normalizeHostname(env.DEFAULT_DOMAIN)) {
     domain = undefined;
     match.domain_id = null;
   }
@@ -116,10 +117,11 @@ async function create(req, res) {
 
   const domain_id = fetched_domain ? fetched_domain.id : null;
   
-  const targetDomain = utils.removeWww(URL.parse(target)?.hostname);
-  
+  const targetDomain = utils.normalizeHostname(URL.parse(target)?.hostname);
+  const shouldReuse = reuse === true && !!req.user;
+
   const tasks = await Promise.all([
-    reuse &&
+    shouldReuse &&
       query.link.find({
         target,
         user_id: req.user.id,
@@ -136,9 +138,20 @@ async function create(req, res) {
   ]);
   
   // if "reuse" is true, try to return
-  // the existent URL without creating one
-  if (tasks[0]) {
-    return res.json(utils.sanitize.link(tasks[0]));
+  // the existent URL without creating one (unless banned or expired)
+  const existingLink = tasks[0];
+  const isExistingExpired = existingLink?.expire_in && utils.parseDatetime(existingLink.expire_in) < new Date();
+  if (existingLink && !existingLink.banned && !isExistingExpired) {
+    if (req.isHTML) {
+      res.setHeader("HX-Trigger", "reloadMainTable");
+      res.setHeader("HX-Trigger-After-Swap", "resetShortenerForm");
+      const shortURL = utils.getShortURL(existingLink.address, existingLink.domain);
+      return res.render("partials/shortener", {
+        link: shortURL.link,
+        url: shortURL.url,
+      });
+    }
+    return res.json(utils.sanitize.link(existingLink));
   }
   
   // Check if custom link already exists
@@ -203,7 +216,11 @@ async function editLink(req, res, { template, sanitizeHtml }) {
   });
 
   if (!link) {
-    throw new CustomError("Link was not found.");
+    throw new CustomError("Link was not found.", 404);
+  }
+
+  if (link.banned && !req.user.admin) {
+    throw new CustomError("Banned links cannot be edited.", 403);
   }
 
   let isChanged = false;
@@ -228,7 +245,8 @@ async function editLink(req, res, { template, sanitizeHtml }) {
       } else if (
         name === "expire_in" &&
         link.expire_in &&
-        differenceInSeconds(utils.parseDatetime(link.expire_in), new Date()) >= 60
+        ((!req.isHTML && value === null) ||
+          differenceInSeconds(utils.parseDatetime(link.expire_in), new Date()) >= 60)
       ) {
         req.body.expire_in = null;
         isChanged = true;
@@ -266,12 +284,12 @@ async function editLink(req, res, { template, sanitizeHtml }) {
   });
 
   if (!isChanged) {
-    throw new CustomError("Should at least update one field.");
+    throw new CustomError("Should at least update one field.", 400);
   }
 
   const { address, target, description, expire_in, password } = req.body;
 
-  const targetDomain = target && utils.removeWww(URL.parse(target)?.hostname);
+  const targetDomain = target && utils.normalizeHostname(URL.parse(target)?.hostname);
   const domain_id = link.domain_id || null;
 
   const tasks = await Promise.all([
@@ -350,12 +368,12 @@ function editAdmin(req, res) {
 async function remove(req, res) {
   const { error, isRemoved, link } = await query.link.remove({
     uuid: req.params.id,
-    ...(!req.user.admin && { user_id: req.user.id })
+    ...(!req.user.admin && { user_id: req.user.id, banned: false })
   });
 
   if (!isRemoved) {
-    const messsage = error || "Could not delete the link.";
-    throw new CustomError(messsage);
+    const message = error || "Could not delete the link.";
+    throw new CustomError(message, 404);
   }
 
   if (req.isHTML) {
@@ -375,7 +393,8 @@ async function remove(req, res) {
 async function bulkRemove(req, res) {
   const { all, domain, search, ids } = req.body;
   const match = {
-    user_id: req.user.id
+    user_id: req.user.id,
+    ...(!req.user.admin && { banned: false })
   };
 
   const params = all
@@ -426,6 +445,7 @@ async function report(req, res) {
 
 async function ban(req, res) {
   const { id } = req.params;
+  const body = req.body || {};
 
   const update = {
     banned_by_id: req.user.id,
@@ -443,40 +463,53 @@ async function ban(req, res) {
     throw new CustomError("Link has been banned already.", 400);
   }
 
+  const domain = utils.normalizeHostname(URL.parse(link.target)?.hostname);
+
+  // Pre-flight lookups before starting DB write tasks
+  let hostAddresses = [];
+  if (body.host && domain) {
+    const dnsRecords = await dnsLookup(domain, { all: true }).catch(() => {
+      throw new CustomError("Couldn't fetch DNS info.");
+    });
+    hostAddresses = [...new Set((dnsRecords || []).map(r => r?.address).filter(Boolean))];
+  }
+
+  let owner = null;
+  if ((body.user || body.userLinks) && link.user_id) {
+    owner = await query.user.find({ id: link.user_id });
+  }
+
+  let existingTargetDomain = null;
+  if (body.domain && domain) {
+    existingTargetDomain = await query.domain.find({ address: domain });
+  }
+
   const tasks = [];
 
   // 2. ban link
   tasks.push(query.link.update({ uuid: id }, update));
 
-  const domain = utils.removeWww(URL.parse(link.target)?.hostname);
-
   // 3. ban target's domain
-  if (req.body.domain && domain) {
+  if (body.domain && domain) {
     tasks.push(query.domain.add({ ...update, address: domain }));
-  }
-
-  // 4. ban target's host
-  if (req.body.host && domain) {
-    const dnsRes = await dnsLookup(domain).catch(() => {
-      throw new CustomError("Couldn't fetch DNS info.");
-    });
-    const host = dnsRes?.address;
-    if (host) {
-      tasks.push(query.host.add({ ...update, address: host }));
+    if (existingTargetDomain) {
+      tasks.push(query.user.clearDefaultDomain(existingTargetDomain.id));
     }
   }
 
-  // 5. ban link owner (guard against banning self or admin accounts)
-  if (req.body.user && link.user_id && link.user_id !== req.user.id) {
-    const owner = await query.user.find({ id: link.user_id });
-    if (owner && !utils.isAdmin(owner)) {
-      tasks.push(query.user.update({ id: link.user_id }, { ...update, apikey: null }, { increments: ["token_version"] }));
-    }
+  // 4. ban all resolved target host IPs
+  for (const host of hostAddresses) {
+    tasks.push(query.host.add({ ...update, address: host }));
   }
 
-  // 6. ban all of owner's links
-  if (req.body.userLinks && link.user_id) {
-    tasks.push(query.link.update({ user_id: link.user_id }, update));
+  // 5. ban link owner and/or owner's links (guard against banning self or admin accounts)
+  const canBanOwner = owner && owner.id !== req.user.id && !utils.isAdmin(owner);
+  if (body.user && canBanOwner) {
+    tasks.push(query.user.update({ id: owner.id }, { ...update, apikey: null }, { increments: ["token_version"] }));
+  }
+
+  if (body.userLinks && canBanOwner) {
+    tasks.push(query.link.update({ user_id: owner.id }, update));
   }
 
   // 7. wait for all tasks to finish
@@ -499,6 +532,10 @@ async function ban(req, res) {
 
 function getTrustedCountryHeader(req) {
   if (!env.TRUST_CF_HEADERS) return undefined;
+  const trustProxyFn = req.app?.get("trust proxy fn");
+  if (typeof trustProxyFn !== "function" || !trustProxyFn(req.socket?.remoteAddress, 0)) {
+    return undefined;
+  }
   const raw = req.get("cf-ipcountry");
   if (typeof raw !== "string") return undefined;
   const code = raw.trim().toUpperCase();
@@ -506,19 +543,30 @@ function getTrustedCountryHeader(req) {
   return code;
 }
 
+function enqueueVisit(req, link) {
+  const country = getTrustedCountryHeader(req) || (req.ip ? geoip.lookup(req.ip)?.country : undefined);
+  queue.visit.add({
+    userAgent: req.headers["user-agent"],
+    country,
+    referrer: req.get("Referrer"),
+    link: { id: link.id, user_id: link.user_id }
+  });
+}
+
 async function redirect(req, res, next) {
+  const normalizedPath = req.path.replace(/^\/+/, "").toLowerCase();
   const isPreservedUrl = utils.preservedURLs.some(
-    item => item === req.path.replace("/", "")
+    item => item.toLowerCase() === normalizedPath
   );
 
   if (isPreservedUrl) return next();
 
   // 1. If custom domain, get domain info
-  const defaultHost = utils.removeWww(env.DEFAULT_DOMAIN.replace(/^https?:\/\//i, "").replace(/\/+$/, "")).toLowerCase();
-  const host = utils.removeWww(req.headers.host)?.toLowerCase();
+  const defaultHost = utils.normalizeHostname(env.DEFAULT_DOMAIN);
+  const { host, hostname } = utils.normalizeHostHeader(req.headers.host, env.DEFAULT_DOMAIN);
   const isCustomHost = !!host && host !== defaultHost;
   const domain = isCustomHost
-    ? await query.domain.find({ address: host })
+    ? await query.domain.find({ address: hostname })
     : null;
 
   // Do not fall back to default domain links when accessed via an unknown custom domain
@@ -532,7 +580,8 @@ async function redirect(req, res, next) {
   }
 
   // 2. Get link
-  const address = req.params.id.replace("+", "");
+  const isRequestingInfo = req.params.id.endsWith("+");
+  const address = isRequestingInfo ? req.params.id.slice(0, -1) : req.params.id;
   const link = await query.link.find({
     address,
     domain_id: domain ? domain.id : null
@@ -557,7 +606,6 @@ async function redirect(req, res, next) {
   }
 
   // 5. If wants to see link info, then redirect
-  const isRequestingInfo = /.*\+$/gi.test(req.params.id);
   if (isRequestingInfo && !link.password) {
     if (req.isHTML) {
       await auth.attachHeaderUser(req, res);
@@ -574,11 +622,11 @@ async function redirect(req, res, next) {
   // 6. If link is protected, redirect to password page
   if (link.password) {
     if ("authorization" in req.headers) {
-      const auth = req.headers.authorization;
-      const firstSpace = auth.indexOf(" ");
+      const authHeader = req.headers.authorization;
+      const firstSpace = authHeader.indexOf(" ");
       if (firstSpace !== -1) {
-        const method = auth.slice(0, firstSpace);
-        const payload = auth.slice(firstSpace + 1);
+        const method = authHeader.slice(0, firstSpace);
+        const payload = authHeader.slice(firstSpace + 1);
         if (method.toLowerCase() === "basic") {
           const decoded = Buffer.from(payload, "base64").toString("utf8");
           const colon = decoded.indexOf(":");
@@ -587,14 +635,8 @@ async function redirect(req, res, next) {
             const matches = await bcrypt.compare(password, link.password);
             if (matches) {
               const isBot = isbot(req.headers["user-agent"]);
-              if (link.user_id && !isBot) {
-                queue.visit.add({
-                  userAgent: req.headers["user-agent"],
-                  ip: req.ip,
-                  country: getTrustedCountryHeader(req),
-                  referrer: req.get("Referrer"),
-                  link
-                });
+              if (req.method === "GET" && link.user_id && !isBot) {
+                enqueueVisit(req, link);
               }
               let redirectTarget = link.target;
               try {
@@ -616,14 +658,8 @@ async function redirect(req, res, next) {
 
   // 7. Create link visit
   const isBot = isbot(req.headers["user-agent"]);
-  if (link.user_id && !isBot) {
-    queue.visit.add({
-      userAgent: req.headers["user-agent"],
-      ip: req.ip,
-      country: getTrustedCountryHeader(req),
-      referrer: req.get("Referrer"),
-      link
-    });
+  if (req.method === "GET" && link.user_id && !isBot) {
+    enqueueVisit(req, link);
   }
 
   // 8. Redirect to target
@@ -668,14 +704,8 @@ async function redirectProtected(req, res) {
   }
 
   // 4. Create visit
-  if (link.user_id) {
-    queue.visit.add({
-      userAgent: req.headers["user-agent"],
-      ip: req.ip,
-      country: getTrustedCountryHeader(req),
-      referrer: req.get("Referrer"),
-      link
-    });
+  if (link.user_id && !isbot(req.headers["user-agent"])) {
+    enqueueVisit(req, link);
   }
 
   // 5. Send target
@@ -693,14 +723,21 @@ async function redirectProtected(req, res) {
       });
       return;
     }
-    return res.redirect(redirectTarget);
+    await auth.attachHeaderUser(req, res);
+    res.render("protected", {
+      layout: "layout",
+      title: "Protected short link",
+      id: link.uuid,
+      redirect_target: redirectTarget,
+    });
+    return;
   }
   return res.status(200).send({ target: link.target });
 };
 
 async function redirectCustomDomainHomepage(req, res, next) {
-  const defaultHost = utils.removeWww(env.DEFAULT_DOMAIN.replace(/^https?:\/\//i, "").replace(/\/+$/, "")).toLowerCase();
-  const host = utils.removeWww(req.headers.host)?.toLowerCase();
+  const defaultHost = utils.normalizeHostname(env.DEFAULT_DOMAIN);
+  const { host, hostname } = utils.normalizeHostHeader(req.headers.host, env.DEFAULT_DOMAIN);
   if (!host || host === defaultHost) {
     next();
     return;
@@ -716,14 +753,14 @@ async function redirectCustomDomainHomepage(req, res, next) {
   }
 
   const path = req.path;
-  const pathName = path.replace("/", "").split("/")[0];
+  const pathName = path.replace(/^\/+/, "").split("/")[0].toLowerCase();
   if (
     path === "/" ||
-    utils.preservedURLs.includes(pathName)
+    (pathName !== "banned" && utils.preservedURLs.some(item => item.toLowerCase() === pathName))
   ) {
-    const domain = await query.domain.find({ address: host });
+    const domain = await query.domain.find({ address: hostname });
     if (domain?.banned) {
-      if (path !== "/banned") {
+      if (pathName !== "banned") {
         res.redirect(302, "/banned");
         return;
       }
@@ -751,7 +788,7 @@ async function stats(req, res) {
       res.status(200).send("");
       return;
     }
-    throw new CustomError("Link could not be found.");
+    throw new CustomError("Link could not be found.", 404);
   }
 
   const stats = await query.visit.find({ link_id: link.id }, link.visit_count);

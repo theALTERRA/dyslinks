@@ -1,5 +1,6 @@
 const bcrypt = require("bcryptjs");
 
+const knexUtils = require("../utils/knex");
 const utils = require("../utils");
 const redis = require("../redis");
 const knex = require("../knex");
@@ -29,40 +30,58 @@ const selectable_admin = [
   "users.email as email"
 ];
 
+const LINK_PREFIXED_COLUMNS = [
+  "id",
+  "address",
+  "user_id",
+  "uuid",
+  "banned",
+  "banned_by_id",
+  "domain_id",
+];
+
 function normalizeMatch(match) {
   const newMatch = { ...match };
 
-  if (newMatch.address) {
-    newMatch["links.address"] = newMatch.address;
-    delete newMatch.address;
-  }
-
-  if (newMatch.user_id) {
-    newMatch["links.user_id"] = newMatch.user_id;
-    delete newMatch.user_id;
-  }
-
-  if (newMatch.id) {
-    newMatch["links.id"] = newMatch.id;
-    delete newMatch.id;
-  }
-
-  if (newMatch.uuid) {
-    newMatch["links.uuid"] = newMatch.uuid;
-    delete newMatch.uuid;
-  }
-
-  if (newMatch.banned !== undefined) {
-    newMatch["links.banned"] = newMatch.banned;
-    delete newMatch.banned;
-  }
-
-  if (newMatch.domain_id !== undefined) {
-    newMatch["links.domain_id"] = newMatch.domain_id;
-    delete newMatch.domain_id;
+  for (const col of LINK_PREFIXED_COLUMNS) {
+    if (Object.hasOwn(newMatch, col) && newMatch[col] !== undefined) {
+      newMatch[`links.${col}`] = newMatch[col];
+      delete newMatch[col];
+    }
   }
 
   return newMatch;
+}
+
+function isPlainScalarMatch(match) {
+  if (!match || typeof match !== "object") return false;
+  return Object.entries(match).every(([k, v]) => {
+    if (k.includes(".")) return false;
+    if (v === undefined) return false;
+    if (v === null) return true;
+    return typeof v === "string" || typeof v === "number" || typeof v === "boolean";
+  });
+}
+
+function matchesCachedRecord(cached, match) {
+  return Object.entries(match).every(([k, v]) => {
+    if (typeof v === "boolean") return Boolean(cached[k]) === v;
+    if (v === null) return cached[k] === null || cached[k] === undefined;
+    if (typeof v === "number") {
+      return cached[k] !== null && cached[k] !== undefined && Number(cached[k]) === v;
+    }
+    if (typeof cached[k] === "number" && typeof v === "string" && v !== "") {
+      return Number(v) === cached[k];
+    }
+    return cached[k] === v;
+  });
+}
+
+function parsePositiveInt32(value) {
+  const trimmed = String(value).trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 2_147_483_647 ? parsed : null;
 }
 
 function applyMatch(query, match) {
@@ -83,7 +102,7 @@ function applyDomainFilter(query, domain) {
   const normalized = String(domain).trim().toLowerCase();
   if (!normalized) return;
 
-  if (normalized === env.DEFAULT_DOMAIN.toLowerCase()) {
+  if (utils.normalizeHostname(normalized) === utils.normalizeHostname(env.DEFAULT_DOMAIN)) {
     query.whereNull("links.domain_id");
   } else {
     query.andWhereRaw("LOWER(domains.address) = ?", [normalized]);
@@ -102,9 +121,10 @@ function applyUserLinkFilters(query, match, params) {
   }
 
   if (params?.search) {
-    query[knex.compatibleILIKE](
-      knex.raw("concat_ws(' ', description, links.address, target, domains.address)"), 
-      "%" + params.search + "%"
+    knexUtils.whereLikeEscaped(
+      query,
+      knex.raw("concat_ws(' ', description, links.address, target, domains.address)"),
+      params.search
     );
   }
 
@@ -125,28 +145,27 @@ async function total(match, params) {
 async function totalAdmin(match, params) {
   const query = knex("links");
 
-  Object.entries(normalizeMatch(match)).forEach(([key, value]) => {
-    query.andWhere(key, ...(Array.isArray(value) ? value : [value]));
-  });
+  applyMatch(query, match);
   
   if (params?.user) {
-    const isNumericId = /^\d+$/.test(String(params.user).trim());
-    if (!isNumericId) {
-      query[knex.compatibleILIKE]("users.email", "%" + params.user + "%");
+    const parsedUserId = parsePositiveInt32(params.user);
+    if (parsedUserId === null) {
+      knexUtils.whereLikeEscaped(query, "users.email", params.user);
     } else {
-      query.andWhere("links.user_id", parseInt(params.user, 10));
+      query.andWhere("links.user_id", parsedUserId);
     }
   }
 
   if (params?.search) {
-    query[knex.compatibleILIKE](
+    knexUtils.whereLikeEscaped(
+      query,
       knex.raw("concat_ws(' ', description, links.address, target)"),
-      "%" + params.search + "%"
+      params.search
     );
   }
 
   if (params?.domain) {
-    query[knex.compatibleILIKE]("domains.address", "%" + params.domain + "%");
+    knexUtils.whereLikeEscaped(query, "domains.address", params.domain);
   }
   
   query.leftJoin("domains", "links.domain_id", "domains.id");
@@ -193,33 +212,32 @@ async function get(match, params) {
 async function getAdmin(match, params) {
   const query = knex("links").select(...selectable_admin);
 
-  Object.entries(normalizeMatch(match)).forEach(([key, value]) => {
-    query.andWhere(key, ...(Array.isArray(value) ? value : [value]));
-  });
+  applyMatch(query, match);
 
   query
     .orderBy("links.id", "desc")
     .offset(params.skip)
-    .limit(params.limit)
+    .limit(params.limit);
   
   if (params?.user) {
-    const isNumericId = /^\d+$/.test(String(params.user).trim());
-    if (!isNumericId) {
-      query[knex.compatibleILIKE]("users.email", "%" + params.user + "%");
+    const parsedUserId = parsePositiveInt32(params.user);
+    if (parsedUserId === null) {
+      knexUtils.whereLikeEscaped(query, "users.email", params.user);
     } else {
-      query.andWhere("links.user_id", parseInt(params.user, 10));
+      query.andWhere("links.user_id", parsedUserId);
     }
   }
 
   if (params?.search) {
-    query[knex.compatibleILIKE](
+    knexUtils.whereLikeEscaped(
+      query,
       knex.raw("concat_ws(' ', description, links.address, target)"),
-      "%" + params.search + "%"
+      params.search
     );
   }
 
   if (params?.domain) {
-    query[knex.compatibleILIKE]("domains.address", "%" + params.domain + "%");
+    knexUtils.whereLikeEscaped(query, "domains.address", params.domain);
   }
   
   query.leftJoin("domains", "links.domain_id", "domains.id");
@@ -229,25 +247,25 @@ async function getAdmin(match, params) {
 }
 
 async function find(match) {
-  if (match.address && match.domain_id !== undefined && env.REDIS_ENABLED) {
+  if (
+    env.REDIS_ENABLED &&
+    match.address &&
+    typeof match.address === "string" &&
+    match.domain_id !== undefined &&
+    isPlainScalarMatch(match)
+  ) {
     const key = redis.key.link(match.address, match.domain_id);
     const cachedLink = await redis.safeGetJSON(key);
     if (cachedLink) {
-      const matchesAll = Object.entries(match).every(([k, v]) => {
-        if (typeof v === "boolean") return Boolean(cachedLink[k]) === v;
-        if (v === null) return cachedLink[k] === null || cachedLink[k] === undefined;
-        return cachedLink[k] === v;
-      });
-      if (matchesAll) return cachedLink;
-      return null;
+      return matchesCachedRecord(cachedLink, match) ? cachedLink : null;
     }
   }
   
-  const link = await knex("links")
+  const query = knex("links")
     .select(...selectable)
-    .where(normalizeMatch(match))
-    .leftJoin("domains", "links.domain_id", "domains.id")
-    .first();
+    .leftJoin("domains", "links.domain_id", "domains.id");
+  applyMatch(query, match);
+  const link = await query.first();
   
   if (link && env.REDIS_ENABLED) {
     const key = redis.key.link(link.address, link.domain_id);
@@ -283,102 +301,159 @@ async function create(params) {
   // mysql doesn't return the whole link, but rather the id number only
   // so we need to fetch the link ourselves
   if (typeof link === "number") {
-    link = await knex("links").where("id", link).first();
+    link = await knex("links")
+      .select(...selectable)
+      .leftJoin("domains", "links.domain_id", "domains.id")
+      .where("links.id", link)
+      .first();
   }
 
   return link;
 }
 
 async function remove(match) {
-  const link = await knex("links")
+  const query = knex("links")
     .select(...selectable)
-    .where(normalizeMatch(match))
-    .leftJoin("domains", "links.domain_id", "domains.id")
-    .first();
+    .leftJoin("domains", "links.domain_id", "domains.id");
+  applyMatch(query, match);
+  const link = await query.first();
   
   if (!link) {
-    return { isRemoved: false, error: "Could not find the link.", link: null }
+    return { isRemoved: false, error: "Could not find the link.", link: null };
   }
 
   const deletedLink = await knex("links").where("id", link.id).delete();
 
-  if (env.REDIS_ENABLED) {
-    redis.remove.link(link);
+  if (env.REDIS_ENABLED && deletedLink) {
+    await Promise.all([
+      redis.remove.link(link),
+      redis.remove.stats(link.id),
+    ]);
   }
   
   return { isRemoved: !!deletedLink, link };
 }
 
+function collectLinkAndStatsKeys(links) {
+  const cacheKeys = [];
+  for (const link of links) {
+    if (link.address) {
+      cacheKeys.push(redis.key.link(link.address, link.domain_id));
+    }
+    if (link.id !== undefined && link.id !== null) {
+      cacheKeys.push(redis.key.stats(link.id));
+    }
+  }
+  return cacheKeys;
+}
+
 async function batchRemove(match) {
-  const query = knex("links");
-  
-  Object.entries(match).forEach(([key, value]) => {
-    query.andWhere(key, ...(Array.isArray(value) ? value : [value]));
+  if (!env.REDIS_ENABLED) {
+    const query = knex("links");
+    applyMatch(query, match);
+    await query.delete();
+    return;
+  }
+
+  const links = await knex.transaction(async (trx) => {
+    const selectQuery = trx("links").select("id", "address", "domain_id");
+    applyMatch(selectQuery, match);
+    const rows = await selectQuery;
+    if (!rows.length) return [];
+
+    const ids = rows.map((link) => link.id);
+    const CHUNK_SIZE = 500;
+    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+      const chunk = ids.slice(i, i + CHUNK_SIZE);
+      await trx("links").whereIn("id", chunk).delete();
+    }
+    return rows;
   });
-  
-  const links = await query.clone();
-  
-  await query.delete();
-  
-  if (env.REDIS_ENABLED) {
-    links.forEach(redis.remove.link);
+
+  if (links.length) {
+    await redis.safeDelMany(collectLinkAndStatsKeys(links));
   }
 }
 
 async function batchRemoveFiltered(match, params) {
-  const query = knex("links").select("links.id", "links.address", "links.domain_id");
-  applyUserLinkFilters(query, match, params);
+  const { count, links } = await knex.transaction(async (trx) => {
+    const query = trx("links").select("links.id", "links.address", "links.domain_id");
+    applyUserLinkFilters(query, match, params);
 
-  const links = await query;
-  if (!links.length) {
-    return { count: 0, links: [] };
-  }
+    const rows = await query;
+    if (!rows.length) {
+      return { count: 0, links: [] };
+    }
 
-  const ids = links.map(link => link.id);
-  const CHUNK_SIZE = 500;
-  let count = 0;
+    const ids = rows.map(link => link.id);
+    const CHUNK_SIZE = 500;
+    let deletedCount = 0;
 
-  for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
-    const chunk = ids.slice(i, i + CHUNK_SIZE);
-    count += await knex("links").whereIn("id", chunk).delete();
-  }
+    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+      const chunk = ids.slice(i, i + CHUNK_SIZE);
+      deletedCount += await trx("links").whereIn("id", chunk).delete();
+    }
 
-  if (env.REDIS_ENABLED) {
-    links.forEach(redis.remove.link);
+    return { count: deletedCount, links: rows };
+  });
+
+  if (env.REDIS_ENABLED && links.length) {
+    await redis.safeDelMany(collectLinkAndStatsKeys(links));
   }
 
   return { count, links };
 }
 
 async function update(match, update) {
-  if (update.password) {
+  const updateData = { ...update };
+  if (updateData.password) {
     const salt = await bcrypt.genSalt(12);
-    update.password = await bcrypt.hash(update.password, salt);
+    updateData.password = await bcrypt.hash(updateData.password, salt);
   }
 
-  // if the links' address or domain is changed,
-  // make sure to delete the original links from cache 
-  let links = []
-  if (env.REDIS_ENABLED && (update.address !== undefined || update.domain_id !== undefined)) {
-    links = await knex("links").select("*").where(match);
-  }
-  
-  await knex("links")
-    .where(match)
-    .update({ ...update, updated_at: utils.dateToUTC(new Date()) });
+  const { existingLinks, updatedLinks } = await knex.transaction(async (trx) => {
+    const selectQuery = trx("links").select("id", "address", "domain_id");
+    applyMatch(selectQuery, match);
+    const existingLinks = await selectQuery;
 
-  const updated_links = await knex("links")
-    .select(selectable_admin)
-    .where(normalizeMatch(match))
-    .leftJoin("domains", "links.domain_id", "domains.id")
-    .leftJoin("users", "links.user_id", "users.id");
-    
-  if (env.REDIS_ENABLED) {
-    links.forEach(redis.remove.link);
-    updated_links.forEach(redis.remove.link);
+    if (!existingLinks.length) {
+      return { existingLinks: [], updatedLinks: [] };
+    }
+
+    const ids = existingLinks.map(link => link.id);
+    const CHUNK_SIZE = 500;
+    const now = utils.dateToUTC(new Date());
+
+    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+      const chunk = ids.slice(i, i + CHUNK_SIZE);
+      await trx("links")
+        .whereIn("id", chunk)
+        .update({ ...updateData, updated_at: now });
+    }
+
+    const updatedLinks = [];
+    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+      const chunk = ids.slice(i, i + CHUNK_SIZE);
+      const rows = await trx("links")
+        .select(...selectable_admin)
+        .whereIn("links.id", chunk)
+        .leftJoin("domains", "links.domain_id", "domains.id")
+        .leftJoin("users", "links.user_id", "users.id");
+      updatedLinks.push(...rows);
+    }
+
+    return { existingLinks, updatedLinks };
+  });
+
+  if (env.REDIS_ENABLED && (existingLinks.length || updatedLinks.length)) {
+    const cacheKeys = [
+      ...existingLinks.map(l => l.address && redis.key.link(l.address, l.domain_id)),
+      ...updatedLinks.map(l => l.address && redis.key.link(l.address, l.domain_id)),
+    ].filter(Boolean);
+    await redis.safeDelMany(cacheKeys);
   }
-  
-  return updated_links;
+
+  return updatedLinks;
 }
 
 function incrementVisit(match) {

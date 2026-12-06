@@ -9,7 +9,7 @@
     <p class="success" role="status">{{message}}</p>
   {{else}}
     <div class="inputs-wrapper">
-      <div class="field {{#if errors.email}}error{{/if}}">
+      <div class="field {{#if errors.email}}error{{else if error}}error{{/if}}">
         <label for="reset-password-email">Email address:</label>
         <input
           id="reset-password-email"
@@ -19,8 +19,10 @@
           autocomplete="email"
           placeholder="Email address..."
           hx-preserve="true"
+          data-error="reset-password-error"
           required
-          {{#if error}}aria-invalid="true" aria-describedby="reset-password-error"{{/if}}
+          aria-invalid="{{#if error}}true{{else}}false{{/if}}"
+          {{#if error}}aria-describedby="reset-password-error"{{/if}}
         />
       </div>
       <button type="submit" class="primary">

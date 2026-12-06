@@ -1,4 +1,4 @@
-const { isAfter } = require("date-fns");
+const { isAfter, subMonths } = require("date-fns");
 
 const utils = require("../utils");
 const redis = require("../redis");
@@ -6,79 +6,107 @@ const knex = require("../knex");
 const env = require("../env");
 
 const MAX_REFERRER_KEYS = 200;
+const VALID_BROWSERS = new Set(["chrome", "edge", "firefox", "ie", "opera", "other", "safari"]);
+const VALID_OS = new Set(["android", "ios", "linux", "macos", "other", "windows"]);
 
-async function add(params) {
+function getHourBucket(date) {
+  const iso = date.toISOString();
+  return iso.substring(0, 10) + " " + iso.substring(11, 13) + ":00:00";
+}
+
+async function add(params, { incrementLink = false } = {}) {
   const rawCountry = String(params.country || "unknown").toLowerCase().slice(0, 16);
   const rawReferrer = String(params.referrer || "direct").toLowerCase().slice(0, 128);
+  const browser = VALID_BROWSERS.has(params.browser) ? params.browser : "other";
+  const os = VALID_OS.has(params.os) ? params.os : "other";
   const data = {
     ...params,
     country: utils.isUnsafeObjectKey(rawCountry) ? "unknown" : rawCountry,
     referrer: utils.isUnsafeObjectKey(rawReferrer) ? "direct" : rawReferrer
   };
 
-  const nowUTC = new Date().toISOString();
-  const truncatedNow = nowUTC.substring(0, 10) + " " + nowUTC.substring(11, 14) + "00:00";
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await knex.transaction(async (trx) => {
+        const now = new Date();
+        const hourBucket = getHourBucket(now);
+        const createdAt = utils.dateToUTC(now);
 
-  return knex.transaction(async (trx) => {
-    // Create a subquery first that truncates the
-    const subquery = trx("visits")
-      .select("visits.*")
-      .select({ created_at_hours: utils.truncatedCreatedAtHour })
-      .where({ link_id: data.link_id })
-      .as("subquery");
+        if (incrementLink) {
+          await trx("links").where("id", data.link_id).increment("visit_count", 1);
+        }
 
-    const visit = await trx
-      .select("*")
-      .from(subquery)
-      .where("created_at_hours", "=", truncatedNow)
-      .forUpdate()
-      .first();
-      
-    if (visit) {
-      const countries = typeof visit.countries === "string" ? JSON.parse(visit.countries) : (visit.countries || {});
-      const referrers = typeof visit.referrers === "string" ? JSON.parse(visit.referrers) : (visit.referrers || {});
-      const referrerKey =
-        Object.prototype.hasOwnProperty.call(referrers, data.referrer) ||
-        Object.keys(referrers).length < MAX_REFERRER_KEYS
-          ? data.referrer
-          : "other";
-      const currentCountryCount = Object.prototype.hasOwnProperty.call(countries, data.country) ? countries[data.country] : 0;
-      const currentReferrerCount = Object.prototype.hasOwnProperty.call(referrers, referrerKey) ? referrers[referrerKey] : 0;
-      await trx("visits")
-        .where({ id: visit.id })
-        .increment(`br_${data.browser}`, 1)
-        .increment(`os_${data.os}`, 1)
-        .increment("total", 1)
-        .update({
-          updated_at: utils.dateToUTC(new Date()),
-          countries: JSON.stringify({
-            ...countries,
-            [data.country]: (currentCountryCount ?? 0) + 1
-          }),
-          referrers: JSON.stringify({
-            ...referrers,
-            [referrerKey]: (currentReferrerCount ?? 0) + 1
-          })
+        const selectQuery = trx("visits").where({
+          link_id: data.link_id,
+          hour_bucket: hourBucket,
         });
-    } else {
-      // This must also happen in the transaction to avoid concurrency
-      await trx("visits").insert({
-        [`br_${data.browser}`]: 1,
-        countries: { [data.country]: 1 },
-        referrers: { [data.referrer]: 1 },
-        [`os_${data.os}`]: 1,
-        total: 1,
-        link_id: data.link_id,
-        user_id: data.user_id,
-      });
-    }
+        if (!knex.isSQLite) {
+          selectQuery.forUpdate();
+        }
 
-    return visit;
-  });
+        const visit = await selectQuery.first();
+
+        if (visit) {
+          const countries = typeof visit.countries === "string" ? JSON.parse(visit.countries) : (visit.countries || {});
+          const referrers = typeof visit.referrers === "string" ? JSON.parse(visit.referrers) : (visit.referrers || {});
+          const referrerKey =
+            Object.prototype.hasOwnProperty.call(referrers, data.referrer) ||
+            Object.keys(referrers).length < MAX_REFERRER_KEYS
+              ? data.referrer
+              : "other";
+          const currentCountryCount = Object.prototype.hasOwnProperty.call(countries, data.country) ? countries[data.country] : 0;
+          const currentReferrerCount = Object.prototype.hasOwnProperty.call(referrers, referrerKey) ? referrers[referrerKey] : 0;
+          await trx("visits")
+            .where({ id: visit.id })
+            .increment(`br_${browser}`, 1)
+            .increment(`os_${os}`, 1)
+            .increment("total", 1)
+            .update({
+              updated_at: createdAt,
+              countries: JSON.stringify({
+                ...countries,
+                [data.country]: (currentCountryCount ?? 0) + 1
+              }),
+              referrers: JSON.stringify({
+                ...referrers,
+                [referrerKey]: (currentReferrerCount ?? 0) + 1
+              })
+            });
+        } else {
+          await trx("visits").insert({
+            [`br_${browser}`]: 1,
+            countries: JSON.stringify({ [data.country]: 1 }),
+            referrers: JSON.stringify({ [data.referrer]: 1 }),
+            [`os_${os}`]: 1,
+            total: 1,
+            link_id: data.link_id,
+            user_id: data.user_id,
+            hour_bucket: hourBucket,
+            created_at: createdAt,
+            updated_at: createdAt,
+          });
+        }
+
+        return visit;
+      });
+    } catch (err) {
+      if (utils.isUniqueConstraintError(err) && attempt < 2) {
+        continue;
+      }
+      throw err;
+    }
+  }
 }
 
 async function find(match, total) {
-  if (match.link_id && env.REDIS_ENABLED) {
+  const isPureLinkLookup =
+    match &&
+    typeof match === "object" &&
+    Object.keys(match).length === 1 &&
+    match.link_id !== undefined &&
+    match.link_id !== null;
+
+  if (isPureLinkLookup && env.REDIS_ENABLED) {
     const key = redis.key.stats(match.link_id);
     const cached = await redis.safeGetJSON(key);
     if (cached) return cached;
@@ -107,8 +135,11 @@ async function find(match, total) {
     }
   };
 
-  const visitsStream = knex("visits").where(match).stream();
   const now = new Date();
+  const visitsStream = knex("visits")
+    .where(match)
+    .where("created_at", ">=", utils.dateToUTC(subMonths(now, 12)))
+    .stream();
 
   const periods = utils.getStatsPeriods(now);
 
@@ -118,7 +149,8 @@ async function find(match, total) {
       if (!isIncluded) return;
       const diffFunction = utils.getDifferenceFunction(type);
       const diff = diffFunction(now, utils.parseDatetime(visit.created_at));
-      const index = stats[type].views.length - diff - 1;
+      const clampedDiff = diff < 0 ? 0 : diff;
+      const index = stats[type].views.length - clampedDiff - 1;
       const period = stats[type].stats;
       const countries = typeof visit.countries === "string" ? JSON.parse(visit.countries) : visit.countries;
       const referrers = typeof visit.referrers === "string" ? JSON.parse(visit.referrers) : visit.referrers;
@@ -187,10 +219,10 @@ async function find(match, total) {
       views: stats.lastWeek.views,
       total: stats.lastWeek.total
     },
-    updatedAt: new Date()
+    updatedAt: new Date().toISOString()
   };
 
-  if (match.link_id && env.REDIS_ENABLED) {
+  if (isPureLinkLookup && env.REDIS_ENABLED) {
     const key = redis.key.stats(match.link_id);
     redis.safeSet(key, response, 60);
   }

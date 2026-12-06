@@ -1,15 +1,15 @@
 {
   "name": "dyslinks",
-  "version": "1.4.6",
+  "version": "2.1.0",
   "description": "Modern URL shortener.",
   "main": "./server/server.js",
   "scripts": {
-    "dev": "node --watch-path=./server --watch-path=./custom server/server.js",
+    "dev": "node --watch-path=./server --watch-path=./custom server/server.js --development",
     "start": "node server/server.js --production",
     "migrate": "knex migrate:latest",
     "migrate:make": "knex migrate:make",
     "test": "node --test \"server/tests/**/*.test.js\"",
-    "docs:build": "cd docs/api && node generate && cd ../.."
+    "docs:build": "node docs/api/generate.js"
   },
   "repository": {
     "type": "git",
@@ -25,7 +25,7 @@
   },
   "homepage": "https://github.com/theALTERRA/dyslinks#readme",
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=24.0.0"
   },
   "dependencies": {
     "bcryptjs": "3.0.3",

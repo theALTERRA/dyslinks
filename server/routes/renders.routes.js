@@ -37,13 +37,19 @@ router.get(
   locals.viewTemplate("login"),
   auth.featureAccess([env.OIDC_ENABLED]),
   asyncHandler(auth.jwtLoosePage),
+  (req, res, next) => {
+    if (req.user) {
+      return res.redirect("/");
+    }
+    return next();
+  },
   asyncHandler(auth.oidc),
-  asyncHandler(auth.login)
+  asyncHandler(auth.loginOidc)
 );
 
 router.get(
   "/logout",
-  asyncHandler(auth.jwtLoosePage),
+  asyncHandler(auth.jwtLooseHeader),
   asyncHandler(locals.user),
   asyncHandler(renders.logout)
 );
@@ -247,6 +253,7 @@ router.get(
   "/get-report-email", 
   locals.noLayout,
   locals.viewTemplate("partials/report/email"),
+  helpers.rateLimit({ window: 60, limit: 10 }),
   asyncHandler(renders.getReportEmail)
 );
 

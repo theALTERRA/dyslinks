@@ -1,4 +1,6 @@
 .env
+.env.*
+!.example.env
 .vscode/
 .idea/
 logs
@@ -9,6 +11,9 @@ docs/api/static
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
 db/*
 !db/.gitkeep
 .agents/

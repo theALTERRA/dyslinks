@@ -12,13 +12,7 @@
   hx-trigger="
     {{#if onload}}load once,{{/if}}
     reloadMainTable from:body,
-    click delay:100ms from:button.nav,
-    input changed delay:500ms from:[name='search'],
-    input changed from:[name='verified'],
-    input changed from:[name='banned'],
-    input changed from:[name='role'],
-    input changed from:[name='domains'],
-    input changed from:[name='links']"
+    input changed delay:500ms from:[name='search']"
   data-update-nav="true"
 >
   {{> admin/table_tab title='users'}}

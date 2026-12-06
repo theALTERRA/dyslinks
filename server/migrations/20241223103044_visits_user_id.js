@@ -26,20 +26,38 @@ async function up(knex) {
     
   if (count_number < 1_000_000) {
     const last_visit = await knex("visits").orderBy("id", "desc").first();
+    if (!last_visit) return;
 
     const size = 100_000;
     const loops = Math.floor(last_visit.id / size) + 1;
-    
-    await Promise.all(
-      new Array(loops).fill(null).map((_, i) => {
-        return knex("visits")
+    const { driverName } = knex.client;
+    const isPostgres = driverName === "pg" || driverName === "pgnative" || driverName === "cockroachdb";
+    const isMySQL = driverName === "mysql" || driverName === "mysql2";
+
+    for (let i = 0; i < loops; i++) {
+      const minId = i * size;
+      const maxId = (i + 1) * size;
+
+      if (isPostgres) {
+        await knex("visits")
           .fromRaw(knex.raw("visits v"))
           .update({ user_id: knex.ref("links.user_id") })
           .updateFrom("links")
-          .where("links.id", knex.ref("link_id"))
-          .andWhereBetween("v.id", [i * size, (i * size) + size]);
-      })
-    );
+          .where("links.id", knex.ref("v.link_id"))
+          .andWhere("v.id", ">", minId)
+          .andWhere("v.id", "<=", maxId);
+      } else if (isMySQL) {
+        await knex.raw(
+          "UPDATE visits INNER JOIN links ON links.id = visits.link_id SET visits.user_id = links.user_id WHERE visits.id > ? AND visits.id <= ?",
+          [minId, maxId]
+        );
+      } else {
+        await knex.raw(
+          "UPDATE visits SET user_id = (SELECT user_id FROM links WHERE links.id = visits.link_id) WHERE id > ? AND id <= ?",
+          [minId, maxId]
+        );
+      }
+    }
   } else {
     console.warn(
       "MIGRATION WARN:" +

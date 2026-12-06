@@ -1,6 +1,19 @@
-require("dotenv").config({ quiet: true });
 const { cleanEnv, num, str, bool } = require("envalid");
 const { readFileSync } = require("node:fs");
+
+// if started with --production or --development argument, set NODE_ENV
+if (process.argv.includes("--production")) {
+  process.env.NODE_ENV = "production";
+} else if (process.argv.includes("--development")) {
+  process.env.NODE_ENV = "development";
+}
+
+if (
+  (process.env.DYSLINKS_DISABLE_DOTENV !== "true" && process.env.NODE_ENV !== "test") ||
+  Boolean(process.env.DOTENV_CONFIG_PATH)
+) {
+  require("dotenv").config({ quiet: true });
+}
 
 const supportedDBClients = [
   "pg",
@@ -10,21 +23,6 @@ const supportedDBClients = [
   "mysql",
   "mysql2"
 ];
-
-// make sure custom alphabet is not empty
-if (process.env.LINK_CUSTOM_ALPHABET === "") {
-  delete process.env.LINK_CUSTOM_ALPHABET;
-}
-
-// make sure jwt secret is not empty
-if (process.env.JWT_SECRET === "") {
-  delete process.env.JWT_SECRET;
-}
-
-// if is started with the --production argument, then set NODE_ENV to production
-if (process.argv.includes("--production")) {
-  process.env.NODE_ENV = "production";
-}
 
 const spec = {
   PORT: num({ default: 3000 }),
@@ -86,12 +84,23 @@ const spec = {
 
 for (const key in spec) {
   const file_key = key + "_FILE";
-  if (!(file_key in process.env)) continue;
+  const filePath = process.env[file_key];
+  if (!(file_key in process.env) || !filePath) continue;
   try {
-    process.env[key] = readFileSync(process.env[file_key], "utf8").trim();
-  } catch {
-    // on error, env_FILE just doesn't get applied.
+    process.env[key] = readFileSync(filePath, "utf8").trim();
+  } catch (err) {
+    throw new Error(`Failed to read ${file_key} from "${filePath}": ${err.message}`);
   }
+}
+
+// make sure custom alphabet is not empty
+if (process.env.LINK_CUSTOM_ALPHABET === "") {
+  delete process.env.LINK_CUSTOM_ALPHABET;
+}
+
+// make sure jwt secret is not empty
+if (process.env.JWT_SECRET === "") {
+  delete process.env.JWT_SECRET;
 }
 
 // normalize legacy lowercase default brand name from older compose/.env files
@@ -99,7 +108,21 @@ if (process.env.SITE_NAME === "dyslinks") {
   process.env.SITE_NAME = "Dyslinks";
 }
 
-const env = cleanEnv(process.env, spec);
+const rawAllowedCustomProtocols = process.env.ALLOWED_CUSTOM_PROTOCOLS;
+const isCustomProtocolsDisabled =
+  rawAllowedCustomProtocols !== undefined &&
+  ["", "none", "false"].includes(String(rawAllowedCustomProtocols).trim().toLowerCase());
+
+const cleanedEnv = cleanEnv(process.env, spec);
+const env = isCustomProtocolsDisabled
+  ? Object.freeze({
+      ...cleanedEnv,
+      isProd: cleanedEnv.isProd,
+      isDev: cleanedEnv.isDev,
+      isTest: cleanedEnv.isTest,
+      ALLOWED_CUSTOM_PROTOCOLS: "",
+    })
+  : cleanedEnv;
 
 const PLACEHOLDER_SECRET_REGEX = /replace|change[-_ ]?me|your[-_ ]?secret|secret[-_ ]?here|example|placeholder|securekey/i;
 

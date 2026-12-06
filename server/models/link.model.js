@@ -5,7 +5,7 @@ async function createLinkTable(knex) {
     await knex.schema.createTable("links", table => {
       table.increments("id").primary();
       table.string("address").notNullable();
-      table.string("description");
+      table.string("description", 2040);
       table
         .boolean("banned")
         .notNullable()
@@ -14,7 +14,8 @@ async function createLinkTable(knex) {
         .integer("banned_by_id")
         .unsigned()
         .references("id")
-        .inTable("users");
+        .inTable("users")
+        .onDelete("SET NULL");
       table
         .integer("domain_id")
         .unsigned()
@@ -44,13 +45,20 @@ async function createLinkTable(knex) {
     });
   }
 
+  const { driverName } = knex.client;
+  const isSQLite = driverName === "sqlite3" || driverName === "better-sqlite3";
+
   const hasUUID = await knex.schema.hasColumn("links", "uuid");
   if (!hasUUID) {
     await knex.schema.alterTable("links", table => {
-      table
-        .uuid("uuid")
-        .notNullable()
-        .defaultTo(knex.fn.uuid());
+      if (isSQLite) {
+        table.uuid("uuid").nullable();
+      } else {
+        table
+          .uuid("uuid")
+          .notNullable()
+          .defaultTo(knex.fn.uuid());
+      }
     });
   }
 }

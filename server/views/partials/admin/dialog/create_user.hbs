@@ -101,8 +101,10 @@
     </div>
   </form>
   <div id="dialog-error" role="alert">
-    {{#if error}}
-      <p class="error">{{error}}</p>
-    {{/if}}
+    {{#unless errors}}
+      {{#if error}}
+        <p class="error">{{error}}</p>
+      {{/if}}
+    {{/unless}}
   </div>
 </div>

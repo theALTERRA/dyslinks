@@ -177,7 +177,7 @@ async function confirmLinkDelete(req, res) {
   const link = uuid
     ? await query.link.find({
         uuid,
-        ...(!req.user.admin && { user_id: req.user.id })
+        ...(!req.user.admin && { user_id: req.user.id, banned: false })
       })
     : null;
   if (!link) {
@@ -211,7 +211,10 @@ async function confirmLinksDelete(req, res) {
     });
   }
 
-  const match = { user_id: req.user.id };
+  const match = {
+    user_id: req.user.id,
+    ...(!req.user.admin && { banned: false }),
+  };
   const params = all ? { domain, search } : { uuids: ids };
   const count = await query.link.total(match, params);
 
@@ -374,10 +377,12 @@ async function getSupportEmail(req, res) {
 }
 
 async function linkEdit(req, res) {
-  const link = await query.link.find({
-    uuid: req.params.id,
-    ...(!req.user.admin && { user_id: req.user.id })
-  });
+  const link = UUID_REGEX.test(req.params.id)
+    ? await query.link.find({
+        uuid: req.params.id,
+        ...(!req.user.admin && { user_id: req.user.id })
+      })
+    : null;
   res.render("partials/links/edit", {
     ...(link && utils.sanitize.link_html(link)),
     domain: link?.domain || env.DEFAULT_DOMAIN,
@@ -385,11 +390,19 @@ async function linkEdit(req, res) {
 }
 
 async function linkEditAdmin(req, res) {
-  const link = await query.link.find({
-    uuid: req.params.id,
-  });
+  const link = UUID_REGEX.test(req.params.id)
+    ? await query.link.find({
+        uuid: req.params.id,
+      })
+    : null;
+  if (link && link.user_id) {
+    const owner = await query.user.find({ id: link.user_id });
+    if (owner) {
+      link.email = owner.email;
+    }
+  }
   res.render("partials/admin/links/edit", {
-    ...(link && utils.sanitize.link_html(link)),
+    ...(link && utils.sanitize.link_admin(link)),
     domain: link?.domain || env.DEFAULT_DOMAIN,
   });
 }

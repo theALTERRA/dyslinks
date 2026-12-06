@@ -1,7 +1,7 @@
 # Dyslinks — MariaDB + Redis
 #
 # Quick start:
-#   1. Copy .example.env to .env and set JWT_SECRET, DEFAULT_DOMAIN, and DB_PASSWORD
+#   1. Copy .example.env to .env and set JWT_SECRET, DEFAULT_DOMAIN, DB_PASSWORD, and REDIS_PASSWORD
 #   2. Run: docker compose -f docker-compose.mariadb.yml up -d
 
 services:
@@ -13,6 +13,7 @@ services:
       - path: .env
         required: false
     environment:
+      PORT: "3000"
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (generate with: openssl rand -hex 32)}
       SITE_NAME: ${SITE_NAME:-Dyslinks}
       DEFAULT_DOMAIN: ${DEFAULT_DOMAIN:-localhost:3000}
@@ -31,7 +32,7 @@ services:
       REDIS_PORT: 6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
     ports:
-      - "${HOST_PORT:-3000}:3000"
+      - "${HOST_BIND:-127.0.0.1}:${HOST_PORT:-3000}:3000"
     volumes:
       - custom:/dyslinks/custom
     depends_on:
@@ -45,7 +46,7 @@ services:
     container_name: dyslinks-mariadb
     restart: unless-stopped
     healthcheck:
-      test: ['CMD-SHELL', 'MYSQL_PWD="${DB_PASSWORD}" mariadb-admin ping -h localhost -u "${DB_USER:-dyslinks}"']
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 3s
       retries: 5
       start_period: 30s
@@ -63,7 +64,7 @@ services:
     image: redis:7-alpine
     container_name: dyslinks-redis
     restart: unless-stopped
-    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
+    command: ["sh", "-c", 'exec redis-server --requirepass "$$REDISCLI_AUTH"']
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
     expose:

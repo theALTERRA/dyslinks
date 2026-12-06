@@ -3,13 +3,13 @@ const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const EventEmitter = require("node:events");
 const fs = require("node:fs");
-const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dyslinks-sec-"));
 const dbFile = path.join(tmpDir, "security.sqlite");
 
+process.env.DYSLINKS_DISABLE_DOTENV = "true";
 process.env.NODE_ENV = "production";
 process.env.JWT_SECRET = crypto.randomBytes(32).toString("hex");
 process.env.DEFAULT_DOMAIN = "localhost:3000";
@@ -322,6 +322,16 @@ test("Findings #10 & #12: Ban revokes API key & token_version, blocks admin ban,
   });
   assert.equal(badUuid.status, 400);
 
+  // Attempting to ban an admin account must be blocked with 400
+  const banAdminRes = await jsonRequest("/api/users/admin/ban/1", {
+    method: "POST",
+    headers: { "x-api-key": adminApiKey },
+    body: {},
+  });
+  assert.equal(banAdminRes.status, 400);
+  const adminAfterBanAttempt = await knex("users").where({ id: 1 }).first();
+  assert.equal(Boolean(adminAfterBanAttempt.banned), false);
+
   // Banning regular user revokes their API key and increments token_version
   const beforeUser = await knex("users").where({ id: regularUserId }).first();
   const banRes = await jsonRequest(`/api/users/admin/ban/${regularUserId}`, {
@@ -335,6 +345,19 @@ test("Findings #10 & #12: Ban revokes API key & token_version, blocks admin ban,
   assert.equal(Boolean(afterUser.banned), true);
   assert.equal(afterUser.apikey, null);
   assert.equal(afterUser.token_version, beforeUser.token_version + 1);
+
+  // Banned user's previously issued API key is rejected over HTTP on protected endpoints
+  const bannedUsersRes = await jsonRequest("/api/users", {
+    method: "GET",
+    headers: { "x-api-key": regularApiKey },
+  });
+  assert.ok(bannedUsersRes.status === 401 || bannedUsersRes.status === 403);
+
+  const bannedLinksRes = await jsonRequest("/api/links", {
+    method: "GET",
+    headers: { "x-api-key": regularApiKey },
+  });
+  assert.ok(bannedLinksRes.status === 401 || bannedLinksRes.status === 403);
 
   // Non-operator array in user.queries.find is rejected
   await assert.rejects(() => query.user.find({ id: ["DROP", "TABLE"] }), /Invalid query condition/);

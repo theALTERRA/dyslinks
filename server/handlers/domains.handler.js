@@ -3,16 +3,27 @@ const locals = require("./locals.handler");
 const query = require("../queries");
 const redis = require("../redis");
 const utils = require("../utils");
+const knex = require("../knex");
 const env = require("../env");
 
 async function add(req, res) {
   const { address, homepage } = req.body;
 
-  const domain = await query.domain.add({
-    address,
-    homepage,
-    user_id: req.user.id
-  });
+  let domain;
+  try {
+    domain = await query.domain.create({
+      address,
+      homepage,
+      user_id: req.user.id
+    });
+  } catch (err) {
+    if (utils.isUniqueConstraintError(err)) {
+      const error = "You can't add this domain.";
+      res.locals.errors = { address: error };
+      throw new CustomError(error, 400);
+    }
+    throw err;
+  }
 
   if (req.isHTML) {
     const [ownDomains, availableDomains] = await Promise.all([
@@ -36,13 +47,23 @@ async function add(req, res) {
 async function addAdmin(req, res) {
   const { address, banned, homepage, shared } = req.body;
 
-  const domain = await query.domain.add({
-    address,
-    homepage,
-    banned,
-    shared: !banned && !!shared,
-    ...(banned && { banned_by_id: req.user.id })
-  });
+  let domain;
+  try {
+    domain = await query.domain.create({
+      address,
+      homepage,
+      banned,
+      shared: !banned && !!shared,
+      ...(banned && { banned_by_id: req.user.id })
+    });
+  } catch (err) {
+    if (utils.isUniqueConstraintError(err)) {
+      const error = "Domain already exists.";
+      res.locals.errors = { address: error };
+      throw new CustomError(error, 400);
+    }
+    throw err;
+  }
 
   if (req.isHTML) {
     res.setHeader("HX-Trigger", "reloadMainTable");
@@ -105,22 +126,77 @@ async function remove(req, res) {
 
 async function removeAdmin(req, res) {
   const id = req.params.id;
-  const links = req.query.links
+  const links =
+    utils.parseBooleanQuery(req.query.links) === true ||
+    req.query.links === "1" ||
+    req.query.links === "on";
 
-  const domain = await query.domain.find({ id });
+  const { domain, affectedLinks, affectedUsers } = await knex.transaction(async (trx) => {
+    const domain = await trx("domains").where({ id }).first();
 
-  if (!domain) {
-    throw new CustomError("Could not find the domain.", 400);
+    if (!domain) {
+      throw new CustomError("Could not find the domain.", 400);
+    }
+
+    const domainLinks = await trx("links")
+      .select("id", "address", "domain_id")
+      .where("domain_id", domain.id);
+
+    if (links) {
+      await trx("links").where("domain_id", domain.id).delete();
+    } else if (domainLinks.length > 0) {
+      const addresses = domainLinks.map(l => l.address);
+      const CHUNK_SIZE = 500;
+      for (let i = 0; i < addresses.length; i += CHUNK_SIZE) {
+        const chunk = addresses.slice(i, i + CHUNK_SIZE);
+        const collision = await trx("links")
+          .select("address")
+          .whereNull("domain_id")
+          .whereIn("address", chunk)
+          .first();
+        if (collision) {
+          throw new CustomError(
+            `Cannot detach links because slug "${collision.address}" already exists on the default domain.`,
+            409
+          );
+        }
+      }
+
+      try {
+        await trx("links")
+          .where("domain_id", domain.id)
+          .update({ domain_id: null, updated_at: utils.dateToUTC(new Date()) });
+      } catch (err) {
+        if (utils.isUniqueConstraintError(err)) {
+          throw new CustomError("Cannot detach links due to slug collision on the default domain.", 409);
+        }
+        throw err;
+      }
+    }
+
+    const affectedUsers = env.REDIS_ENABLED
+      ? await trx("users").select("id", "apikey").where("default_domain_id", domain.id)
+      : [];
+
+    await trx("users")
+      .where("default_domain_id", domain.id)
+      .update({ default_domain_id: null, updated_at: utils.dateToUTC(new Date()) });
+
+    await trx("domains").where("id", domain.id).delete();
+
+    return { domain, affectedLinks: domainLinks, affectedUsers };
+  });
+
+  if (env.REDIS_ENABLED) {
+    redis.remove.domain(domain);
+    affectedLinks.forEach((link) => {
+      redis.remove.link(link);
+      if (!links) {
+        redis.remove.link({ address: link.address, domain_id: null });
+      }
+    });
+    affectedUsers.forEach(redis.remove.user);
   }
-
-  if (links) {
-    await query.link.batchRemove({ domain_id: domain.id });
-  } else {
-    await query.link.update({ domain_id: domain.id }, { domain_id: null });
-  }
-  
-  await query.user.clearDefaultDomain(domain.id);
-  await query.domain.remove(domain);
 
   if (req.isHTML) {
     res.setHeader("HX-Reswap", "outerHTML");
@@ -177,6 +253,7 @@ async function getAdmin(req, res) {
 
 async function ban(req, res) {
   const { id } = req.params;
+  const body = req.body || {};
 
   const update = {
     banned_by_id: req.user.id,
@@ -194,6 +271,12 @@ async function ban(req, res) {
     throw new CustomError("Domain has been banned already.", 400);
   }
 
+  // Look up owner before starting writes
+  let owner = null;
+  if (body.user && domain.user_id && domain.user_id !== req.user.id) {
+    owner = await query.user.find({ id: domain.user_id });
+  }
+
   const tasks = [];
 
   // 2. ban domain
@@ -201,15 +284,12 @@ async function ban(req, res) {
   tasks.push(query.user.clearDefaultDomain(domain.id));
   
   // 3. ban user (guard against banning self or admin accounts)
-  if (req.body.user && domain.user_id && domain.user_id !== req.user.id) {
-    const owner = await query.user.find({ id: domain.user_id });
-    if (owner && !utils.isAdmin(owner)) {
-      tasks.push(query.user.update({ id: domain.user_id }, { ...update, apikey: null }, { increments: ["token_version"] }));
-    }
+  if (owner && !utils.isAdmin(owner)) {
+    tasks.push(query.user.update({ id: owner.id }, { ...update, apikey: null }, { increments: ["token_version"] }));
   }
   
   // 4. ban links
-  if (req.body.links) {
+  if (body.links) {
     tasks.push(query.link.update({ domain_id: id }, update));
   }
   

@@ -6,6 +6,7 @@
     hx-target="closest .content"
     hx-swap="outerHTML"
     hx-indicator="closest .content"
+    novalidate
   >
     <div class="field {{#if errors.address}}error{{/if}}">
       <label for="add-domain-address">Address</label>
@@ -64,8 +65,10 @@
     </div>
   </form>
   <div id="dialog-error" role="alert">
-    {{#if error}}
-      <p class="error">{{error}}</p>
-    {{/if}}
+    {{#unless errors}}
+      {{#if error}}
+        <p class="error">{{error}}</p>
+      {{/if}}
+    {{/unless}}
   </div>
 </div>

@@ -98,6 +98,7 @@ function showToast(message) {
   toastTimer = setTimeout(function () {
     hideToast(toast);
   }, 2400);
+  announce(message);
 }
 
 function announce(message) {
@@ -337,26 +338,52 @@ function loadQRCodeLib() {
   return qrLibPromise;
 }
 
+let qrRequestSeq = 0;
+
 // show QR code in native modal dialog with header, link label, copy & close buttons
 async function handleQRCode(element, id) {
   const dialog = document.getElementById(id);
   if (!dialog) return;
   const dialogContent = dialog.querySelector(".content-wrapper");
   if (!dialogContent) return;
+  const seq = ++qrRequestSeq;
   openDialog(id, "qrcode");
   dialog.setAttribute("aria-label", "QR Code");
   dialog.removeAttribute("aria-labelledby");
 
+  if (typeof QRCode === "undefined") {
+    dialog.classList.add("is-loading");
+  }
+
   try {
     await loadQRCodeLib();
   } catch (_) {
+    if (seq !== qrRequestSeq || !dialog.open || !dialog.classList.contains("qrcode")) return;
+    dialog.classList.remove("is-loading");
+    const errContent = document.createElement("div");
+    errContent.className = "content";
     const errP = document.createElement("p");
     errP.className = "error";
     errP.setAttribute("role", "alert");
     errP.textContent = "Could not load QR code generator.";
-    dialogContent.replaceChildren(errP);
+    const errButtons = document.createElement("div");
+    errButtons.className = "buttons";
+    const errCloseBtn = document.createElement("button");
+    errCloseBtn.type = "button";
+    errCloseBtn.dataset.action = "close-dialog";
+    errCloseBtn.setAttribute("autofocus", "");
+    errCloseBtn.textContent = "Close";
+    errButtons.append(errCloseBtn);
+    errContent.append(errP, errButtons);
+    dialogContent.replaceChildren(errContent);
+    if (typeof errCloseBtn.focus === "function") {
+      errCloseBtn.focus();
+    }
     return;
   }
+
+  if (seq !== qrRequestSeq || !dialog.open || !dialog.classList.contains("qrcode")) return;
+  dialog.classList.remove("is-loading");
 
   const targetUrl = element && element.dataset ? element.dataset.url || "" : "";
   const displayUrl = targetUrl.replace(/^https?:\/\//i, "");
@@ -462,7 +489,6 @@ async function handleShortURLCopyLink(element) {
   const url = element && element.dataset ? element.dataset.url : "";
   const shortLabel = !isSensitive && url ? url.replace(/^https?:\/\//i, "") : "";
   const toastMessage = customToast || (shortLabel && shortLabel.length <= 48 ? "Copied " + shortLabel : "Copied to clipboard");
-  announce(customToast || "Copied to clipboard");
   showToast(toastMessage);
   const parent = element.parentNode;
   const container = element.closest ? (element.closest("#shorturl, #apikey, .short-link-wrapper, .short-link") || parent) : parent;
@@ -496,9 +522,12 @@ function cleanupDialog(dialog) {
   }
 }
 
+let hideActiveTooltip = function () {};
+
 function openDialog(id, name) {
   const dialog = document.getElementById(id);
   if (!dialog) return;
+  hideActiveTooltip();
   if (name) {
     dialog.classList.add(name);
   }
@@ -589,6 +618,8 @@ if (typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElemen
     if (top < pad) {
       top = rect.bottom + 8;
     }
+    tooltip.style.right = "auto";
+    tooltip.style.bottom = "auto";
     tooltip.style.left = left + "px";
     tooltip.style.top = top + "px";
   }
@@ -701,6 +732,35 @@ if (typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElemen
     }
   });
 
+  hideActiveTooltip = function () {
+    hideTooltip(true);
+  };
+
+  document.addEventListener("htmx:beforeRequest", function () {
+    hideTooltip(true);
+  });
+
+  document.addEventListener("htmx:beforeSwap", function () {
+    hideTooltip(true);
+  });
+
+  document.addEventListener("htmx:afterSwap", function () {
+    hideTooltip(true);
+  });
+
+  window.addEventListener("dyslinks:themechange", function () {
+    if (activeTrigger && activeTrigger.matches && activeTrigger.matches(".theme-toggle")) {
+      const updatedText = activeTrigger.getAttribute("data-tooltip");
+      if (updatedText) {
+        tooltip.textContent = updatedText;
+        const name = getTriggerAccessibleName(activeTrigger);
+        if (name.toLowerCase() === updatedText.trim().toLowerCase() && activeTrigger.getAttribute("aria-describedby") === "app-tooltip") {
+          activeTrigger.removeAttribute("aria-describedby");
+        }
+      }
+    }
+  });
+
   window.addEventListener("scroll", function () {
     if (activeTrigger) hideTooltip(true);
   }, { passive: true, capture: true });
@@ -732,7 +792,7 @@ function setLinksLimit(event) {
     (event && event.target);
   if (!button || typeof button.textContent !== "string") return;
   const nextLimit = button.textContent.trim();
-  if (!nextLimit) return;
+  if (!nextLimit || String(limitInput.value).trim() === nextLimit) return;
   limitInput.value = nextLimit;
   const skipInput = document.querySelector("#skip");
   if (skipInput) skipInput.value = 0;
@@ -740,6 +800,7 @@ function setLinksLimit(event) {
     setLimitButtonState(b, b.textContent.trim() === nextLimit);
   });
   updateLinksNav();
+  htmx.trigger("body", "reloadMainTable");
 }
 
 function setLinksSkip(event, action) {
@@ -753,6 +814,7 @@ function setLinksSkip(event, action) {
   if (action === "next" && skip + limit >= total) return;
   if (action === "prev" && skip <= 0) return;
   const nextSkip = action === "next" ? skip + limit : Math.max(skip - limit, 0);
+  if (nextSkip === skip) return;
   skipElm.value = nextSkip;
   document.querySelectorAll(".pagination .next").forEach(function (elm) {
     elm.disabled = total <= nextSkip + limit;
@@ -760,6 +822,7 @@ function setLinksSkip(event, action) {
   document.querySelectorAll(".pagination .prev").forEach(function (elm) {
     elm.disabled = nextSkip <= 0;
   });
+  htmx.trigger("body", "reloadMainTable");
 }
 
 function syncPaginationFooter(total, skip, limit, hasTotalValue) {
@@ -894,6 +957,9 @@ function clearSearchInput(event) {
   const input = button && button.parentElement ? button.parentElement.querySelector("input") : null;
   if (!input) return;
   input.value = "";
+  if (input["htmx-internal-data"]) {
+    input["htmx-internal-data"].lastValue = "";
+  }
   if (typeof input.focus === "function") input.focus();
   resetTableNav();
   clearLinkSelection();
@@ -923,13 +989,25 @@ function getLinksTotal() {
   return Number.isNaN(parsed) || parsed < 0 ? 0 : parsed;
 }
 
+function syncSelectAllCheckbox(visibleCount, checkedVisibleCount, allVisibleSelected) {
+  const selectAllCheckbox = document.getElementById("select-all-links-checkbox");
+  const mobileSelectAllCheckbox = document.getElementById("mobile-select-all-links-checkbox");
+  [selectAllCheckbox, mobileSelectAllCheckbox].forEach(function (cb) {
+    if (!cb) return;
+    cb.disabled = visibleCount === 0;
+    cb.checked = allVisibleSelected;
+    cb.indeterminate = !allVisibleSelected && checkedVisibleCount > 0;
+  });
+}
+
 function syncLinkSelectionUI() {
   const selectAllBtn = document.getElementById("select-all-links-btn");
   const selectAllCheckbox = document.getElementById("select-all-links-checkbox");
+  const mobileSelectAllCheckbox = document.getElementById("mobile-select-all-links-checkbox");
   const bulkActionBar = document.getElementById("bulk-action-bar");
   const bulkSelectedCount = document.getElementById("bulk-selected-count");
   const bulkDeleteBtn = document.getElementById("bulk-delete-links-btn");
-  if (!selectAllBtn && !selectAllCheckbox && !bulkDeleteBtn && !bulkActionBar) return;
+  if (!selectAllBtn && !selectAllCheckbox && !mobileSelectAllCheckbox && !bulkDeleteBtn && !bulkActionBar) return;
 
   const checkboxes = getVisibleLinkCheckboxes();
   const total = getLinksTotal();
@@ -952,11 +1030,7 @@ function syncLinkSelectionUI() {
   const allVisibleSelected = visibleCount > 0 && checkedVisibleCount === visibleCount;
   const selectedCount = selectAllMatching ? total : selectedLinkIds.size;
 
-  if (selectAllCheckbox) {
-    selectAllCheckbox.disabled = visibleCount === 0;
-    selectAllCheckbox.checked = allVisibleSelected;
-    selectAllCheckbox.indeterminate = !allVisibleSelected && checkedVisibleCount > 0;
-  }
+  syncSelectAllCheckbox(visibleCount, checkedVisibleCount, allVisibleSelected);
 
   if (selectAllBtn) {
     selectAllBtn.disabled = visibleCount === 0;
@@ -1117,7 +1191,7 @@ document.addEventListener("toggle", function (evt) {
 }, true);
 
 // Sync accessible title & autofocus when HTMX swaps content into an open <dialog>
-function syncDialogContent(root) {
+function syncDialogContent(root, skipAutofocus) {
   const dialog = root && root.closest ? root.closest("dialog.dialog") : null;
   if (!dialog) return;
   const heading = dialog.querySelector("#dialog-title, h1, h2");
@@ -1126,9 +1200,11 @@ function syncDialogContent(root) {
     dialog.setAttribute("aria-labelledby", heading.id);
     dialog.removeAttribute("aria-label");
   }
-  const focusTarget = dialog.querySelector("[autofocus]");
-  if (focusTarget && typeof focusTarget.focus === "function") {
-    focusTarget.focus();
+  if (!skipAutofocus) {
+    const focusTarget = dialog.querySelector("[autofocus]");
+    if (focusTarget && typeof focusTarget.focus === "function") {
+      focusTarget.focus();
+    }
   }
 }
 
@@ -1148,14 +1224,18 @@ document.body.addEventListener("htmx:afterSwap", function (evt) {
   syncEditRowExpanded(document);
   scheduleRedirects(document);
   if (evt && evt.target) {
-    syncDialogContent(evt.target);
+    let focusedInvalid = false;
     if (evt.target.querySelector) {
       const firstInvalid = evt.target.querySelector('[aria-invalid="true"]');
       const active = document.activeElement;
       if (firstInvalid && typeof firstInvalid.focus === "function" && (!active || active === document.body || (evt.target.contains && !evt.target.contains(active)))) {
         firstInvalid.focus();
+        focusedInvalid = true;
+      } else if (firstInvalid) {
+        focusedInvalid = true;
       }
     }
+    syncDialogContent(evt.target, focusedInvalid);
   }
 });
 
@@ -1208,6 +1288,30 @@ document.body.addEventListener("htmx:afterRequest", function (evt) {
 });
 
 // Delegated event handlers (strict CSP — no inline onclick/onchange/hx-on)
+function syncSortHeaders(sortKey, order, triggerButton) {
+  const ariaSortValue = order === "asc" ? "ascending" : "descending";
+  const thead = (triggerButton && triggerButton.closest ? triggerButton.closest("thead") : null)
+    || document.querySelector("#links-data-table thead");
+  if (thead && thead.querySelectorAll) {
+    thead.querySelectorAll("th[aria-sort]").forEach(function (header) {
+      header.removeAttribute("aria-sort");
+    });
+  }
+  const targetButton = triggerButton || (thead && thead.querySelector ? thead.querySelector('button[data-sort="' + sortKey + '"]') : null);
+  const th = targetButton && targetButton.closest ? targetButton.closest("th") : null;
+  if (th && th.setAttribute) {
+    th.setAttribute("aria-sort", ariaSortValue);
+  }
+  const mobileSort = document.getElementById("mobile-sort-links");
+  if (mobileSort) {
+    const mobileVal = sortKey + ":" + order;
+    if (mobileSort.value !== mobileVal) {
+      mobileSort.value = mobileVal;
+    }
+  }
+  return ariaSortValue;
+}
+
 function handleSortLinks(button) {
   const sortKey = button && button.dataset ? button.dataset.sort : null;
   const sortInput = document.getElementById("sort");
@@ -1223,17 +1327,7 @@ function handleSortLinks(button) {
   sortInput.value = sortKey;
   orderInput.value = nextOrder;
 
-  const th = button.closest ? button.closest("th") : null;
-  const thead = button.closest ? button.closest("thead") : null;
-  if (thead && thead.querySelectorAll) {
-    thead.querySelectorAll("th[aria-sort]").forEach(function (header) {
-      header.removeAttribute("aria-sort");
-    });
-  }
-  const ariaSortValue = nextOrder === "asc" ? "ascending" : "descending";
-  if (th && th.setAttribute) {
-    th.setAttribute("aria-sort", ariaSortValue);
-  }
+  const ariaSortValue = syncSortHeaders(sortKey, nextOrder, button);
 
   resetTableNav();
   clearLinkSelection();
@@ -1241,10 +1335,38 @@ function handleSortLinks(button) {
   htmx.trigger("body", "reloadMainTable");
 }
 
+function handleMobileSortLinks(select) {
+  if (!select || typeof select.value !== "string") return;
+  const parts = select.value.split(":");
+  const sortKey = parts[0];
+  const nextOrder = parts[1] === "asc" ? "asc" : "desc";
+  const sortInput = document.getElementById("sort");
+  const orderInput = document.getElementById("order");
+  if (!sortKey || !sortInput || !orderInput) return;
+
+  sortInput.value = sortKey;
+  orderInput.value = nextOrder;
+
+  const ariaSortValue = syncSortHeaders(sortKey, nextOrder);
+  const selectedLabel = select.options && select.selectedIndex >= 0
+    ? select.options[select.selectedIndex].textContent
+    : sortKey;
+
+  resetTableNav();
+  clearLinkSelection();
+  announce("Sorted by " + String(selectedLabel || sortKey).trim() + ", " + ariaSortValue);
+  htmx.trigger("body", "reloadMainTable");
+}
+
 function clearAllLinkFilters() {
   const searchEl = document.getElementById("search");
   const domainEl = document.getElementById("filter-domain");
-  if (searchEl) searchEl.value = "";
+  if (searchEl) {
+    searchEl.value = "";
+    if (searchEl["htmx-internal-data"]) {
+      searchEl["htmx-internal-data"].lastValue = "";
+    }
+  }
   if (domainEl) domainEl.value = "";
   resetTableNav();
   clearLinkSelection();
@@ -1331,12 +1453,15 @@ document.addEventListener("change", function (event) {
     if (span) span.textContent = el.value + "/";
   } else if (action === "reset-table-nav") {
     resetTableNav();
+    htmx.trigger("body", "reloadMainTable");
   } else if (action === "toggle-verification-email") {
     canSendVerificationEmail();
   } else if (action === "toggle-select-link") {
     toggleSelectLink(el);
-  } else if (action === "toggle-select-all-links-checkbox") {
+  } else if (action === "toggle-select-all-links-checkbox" || action === "toggle-select-all-links") {
     toggleSelectAllLinks(el.checked);
+  } else if (action === "mobile-sort-links") {
+    handleMobileSortLinks(el);
   } else if (action === "filter-domain") {
     resetTableNav();
     clearLinkSelection();

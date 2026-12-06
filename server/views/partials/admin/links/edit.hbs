@@ -4,11 +4,12 @@
       id="edit-form-{{id}}"
       hx-patch="/api/links/admin/{id}"
       hx-ext="path-params"
-      hx-vals='{"id":"{{id}}"}'
+      hx-vals='{"id":{{json id}} }'
       hx-select="form"
       hx-swap="outerHTML"
       hx-sync="this:replace"
       class="{{class}}"
+      novalidate
     >
       <div>
         <div class="field {{#if errors.target}}error{{/if}}">

@@ -1,13 +1,17 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
+const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
+const dbFile = path.join(os.tmpdir(), `dyslinks-utils-${process.pid}.sqlite`);
+
+process.env.DYSLINKS_DISABLE_DOTENV = "true";
 process.env.NODE_ENV = "test";
 process.env.JWT_SECRET = crypto.randomBytes(32).toString("hex");
 process.env.DB_CLIENT = "better-sqlite3";
-process.env.DB_FILENAME = path.join(os.tmpdir(), `dyslinks-utils-${process.pid}.sqlite`);
+process.env.DB_FILENAME = dbFile;
 process.env.REDIS_ENABLED = "false";
 
 const utils = require("../utils");
@@ -15,6 +19,9 @@ const knex = require("../knex");
 
 test.after(async () => {
   await knex.destroy();
+  for (const suffix of ["", "-wal", "-shm"]) {
+    fs.rmSync(`${dbFile}${suffix}`, { force: true });
+  }
 });
 
 test("isSafeUrl blocks dangerous schemes and private/loopback targets", () => {
@@ -111,11 +118,12 @@ test("knexfile loads cleanly in production without JWT_SECRET set", () => {
     assert.equal(config.client, "better-sqlite3");
     assert.ok(process.env.JWT_SECRET.length >= 32);
   } finally {
-    process.env.NODE_ENV = prevEnv;
-    process.env.JWT_SECRET = prevSecret;
-    if (prevSecretFile !== undefined) {
-      process.env.JWT_SECRET_FILE = prevSecretFile;
-    }
+    if (prevEnv !== undefined) process.env.NODE_ENV = prevEnv;
+    else delete process.env.NODE_ENV;
+    if (prevSecret !== undefined) process.env.JWT_SECRET = prevSecret;
+    else delete process.env.JWT_SECRET;
+    if (prevSecretFile !== undefined) process.env.JWT_SECRET_FILE = prevSecretFile;
+    else delete process.env.JWT_SECRET_FILE;
     delete require.cache[envPath];
     delete require.cache[knexfilePath];
   }

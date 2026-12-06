@@ -28,11 +28,13 @@ function viewTemplate(template) {
 
 function config(req, res, next) {
   const defaultDomain = env.DEFAULT_DOMAIN.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
-  const reqHost = utils.removeWww(req.headers.host)?.toLowerCase();
-  const isCustomDomain = !!reqHost && reqHost !== utils.removeWww(defaultDomain).toLowerCase();
+  const defaultHost = utils.normalizeHostname(defaultDomain);
+  const { host: reqHost } = utils.normalizeHostHeader(req.headers.host, defaultDomain);
+  const isCustomDomain = !!reqHost && reqHost !== defaultHost;
   const siteOrigin = `${env.isDev || utils.isLocalDomain(defaultDomain) ? "http://" : "https://"}${defaultDomain}`;
 
-  res.locals.default_domain = env.DEFAULT_DOMAIN;
+  res.locals.default_domain = defaultDomain;
+  res.locals.site_origin = siteOrigin;
   res.locals.site_url = isCustomDomain ? siteOrigin : "";
   res.locals.site_name = env.SITE_NAME;
   res.locals.contact_email = env.CONTACT_EMAIL;
@@ -57,7 +59,7 @@ function resolveUserDefaultDomain(user, availableDomains) {
     const matched = availableDomains.find(d => d.id === user.default_domain_id);
     if (matched) return matched.address;
   }
-  return env.DEFAULT_DOMAIN;
+  return env.DEFAULT_DOMAIN.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
 }
 
 async function user(req, res, next) {
@@ -70,7 +72,7 @@ async function user(req, res, next) {
       query.domain.getForUser(user.id, { includeOwn: canUseCustomDomains }),
       query.domain.getUsedByUser(user.id)
     ]);
-    const defaultDomainLower = env.DEFAULT_DOMAIN.toLowerCase();
+    const defaultDomainLower = utils.normalizeHostname(env.DEFAULT_DOMAIN);
     const filterDomainsMap = new Map();
     [...availableDomains, ...usedDomains].forEach(d => {
       if (!d?.address) return;
@@ -92,18 +94,18 @@ async function user(req, res, next) {
     res.locals.domains = null;
     res.locals.shortener_domains = null;
     res.locals.filter_domains = null;
-    res.locals.user_default_domain = env.DEFAULT_DOMAIN;
+    res.locals.user_default_domain = env.DEFAULT_DOMAIN.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
   }
   next();
 }
 
 function newPassword(req, res, next) {
-  res.locals.reset_password_token = req.body.reset_password_token;
+  res.locals.reset_password_token = req.body?.reset_password_token;
   next();
 }
 
 function createLink(req, res, next) {
-  res.locals.show_advanced = !!req.body.show_advanced;
+  res.locals.show_advanced = !!req.body?.show_advanced;
   next();
 }
 

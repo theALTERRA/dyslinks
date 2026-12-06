@@ -23,7 +23,7 @@
             hx-swap="outerHTML"
             hx-sync="this:replace"
             hx-indicator="closest .table-card"
-            hx-vals='{"search":"{{email}}"}'
+            hx-vals='{"search":{{json email}} }'
             data-action="set-tab" data-tab-target="tab-users"
           >
             {{email}}
@@ -41,7 +41,7 @@
               hx-swap="outerHTML"
               hx-sync="this:replace"
               hx-indicator="closest .table-card"
-              hx-vals='{"user":"{{email}}"}'
+              hx-vals='{"user":{{json email}} }'
             >
               view domains
             </button>)
@@ -62,15 +62,18 @@
             System
           </button>
         {{~/if~}}
-        &nbsp;{{~#if description~}}· {{description}}{{~/if}}
       </p>
     </div>
   </td>
   <td class="domains-homepage" data-label="Homepage">
     {{#if homepage}}
-      <a href="{{homepage}}" target="_blank" rel="noopener noreferrer">
-        {{homepage}}
-      </a>
+      {{#if is_http_homepage}}
+        <a href="{{homepage}}" target="_blank" rel="noopener noreferrer">
+          {{homepage}}
+        </a>
+      {{else}}
+        <span>{{homepage}}</span>
+      {{/if}}
     {{else}}
       No homepage
     {{/if}}
@@ -91,7 +94,7 @@
         hx-target="closest .table-card"
         hx-swap="outerHTML"
         hx-sync="this:replace"
-        hx-vals='{"domain":"{{address}}"}'
+        hx-vals='{"domain":{{json address}} }'
         hx-indicator="closest .table-card"
         data-action="set-tab" data-tab-target="tab-links"
       >

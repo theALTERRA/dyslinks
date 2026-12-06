@@ -1,54 +1,100 @@
-const env = require("../env");
+const INDEXES = [
+  ["links", "links_domain_id_index", "domain_id"],
+  ["links", "links_user_id_index", "user_id"],
+  ["links", "links_address_index", "address"],
+  ["links", "links_expire_in_index", "expire_in"],
+  ["domains", "domains_address_index", "address"],
+  ["domains", "domains_user_id_index", "user_id"],
+  ["hosts", "hosts_address_index", "address"],
+  ["visits", "visits_link_id_index", "link_id"],
+];
 
-const isMySQL = env.DB_CLIENT === "mysql" || env.DB_CLIENT === "mysql2";
+function getDialect(knex) {
+  const { driverName } = knex.client;
+  return {
+    isMySQL: driverName === "mysql" || driverName === "mysql2",
+    isPostgres: driverName === "pg" || driverName === "pgnative" || driverName === "cockroachdb",
+  };
+}
+
+async function hasIndex(knex, tableName, indexName) {
+  const { isMySQL, isPostgres } = getDialect(knex);
+  if (isMySQL) {
+    const [rows] = await knex.raw("SHOW INDEX FROM ?? WHERE Key_name = ?", [tableName, indexName]);
+    return Array.isArray(rows) && rows.length > 0;
+  }
+  if (isPostgres) {
+    const res = await knex.raw(
+      "SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND tablename = ? AND indexname = ?",
+      [tableName, indexName]
+    );
+    return Array.isArray(res?.rows) && res.rows.length > 0;
+  }
+  const rows = await knex.raw(
+    "SELECT 1 FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND name = ?",
+    [tableName, indexName]
+  );
+  return Array.isArray(rows) && rows.length > 0;
+}
+
+async function hasUniqueApikey(knex) {
+  const { isMySQL } = getDialect(knex);
+  if (isMySQL) {
+    const [rows] = await knex.raw(
+      "SHOW INDEX FROM users WHERE Column_name = 'apikey' AND Non_unique = 0"
+    );
+    return Array.isArray(rows) && rows.length > 0;
+  }
+  return hasIndex(knex, "users", "users_apikey_unique");
+}
 
 /**
  * @param { import("knex").Knex } knex
  * @returns { Promise<void> }
  */
 async function up(knex) {
-  // make apikey unique
-  await knex.schema.alterTable("users", function(table) {
-    table.unique("apikey");
-  });
-  
-  // IF NOT EXISTS is not available on MySQL So if you're
-  // using MySQL you should make sure you don't have these indexes already 
-  const ifNotExists = isMySQL ? "" : "IF NOT EXISTS";
+  if (!(await hasUniqueApikey(knex))) {
+    await knex.schema.alterTable("users", function(table) {
+      table.unique("apikey");
+    });
+  }
 
-  // create them separately because one string with break lines didn't work on MySQL
-  await Promise.all([
-    knex.raw(`CREATE INDEX ${ifNotExists} links_domain_id_index ON links (domain_id);`),
-    knex.raw(`CREATE INDEX ${ifNotExists} links_user_id_index ON links (user_id);`),
-    knex.raw(`CREATE INDEX ${ifNotExists} links_address_index ON links (address);`),
-    knex.raw(`CREATE INDEX ${ifNotExists} links_expire_in_index ON links (expire_in);`),
-    knex.raw(`CREATE INDEX ${ifNotExists} domains_address_index ON domains (address);`),
-    knex.raw(`CREATE INDEX ${ifNotExists} domains_user_id_index ON domains (user_id);`),
-    knex.raw(`CREATE INDEX ${ifNotExists} hosts_address_index ON hosts (address);`),
-    knex.raw(`CREATE INDEX ${ifNotExists} visits_link_id_index ON visits (link_id);`),
-  ]);
-};
+  const { isMySQL } = getDialect(knex);
+
+  for (const [tableName, indexName, columnName] of INDEXES) {
+    if (isMySQL) {
+      if (!(await hasIndex(knex, tableName, indexName))) {
+        await knex.raw(`CREATE INDEX ${indexName} ON ${tableName} (${columnName});`);
+      }
+    } else {
+      await knex.raw(`CREATE INDEX IF NOT EXISTS ${indexName} ON ${tableName} (${columnName});`);
+    }
+  }
+}
 
 /**
  * @param { import("knex").Knex } knex
  * @returns { Promise<void> }
  */
 async function down(knex) {
-  await knex.schema.alterTable("users", function(table) {
-    table.dropUnique(["apikey"]);
-  });
+  if (await hasUniqueApikey(knex)) {
+    await knex.schema.alterTable("users", function(table) {
+      table.dropUnique(["apikey"]);
+    });
+  }
 
-  await Promise.all([
-    knex.raw(`DROP INDEX links_domain_id_index;`),
-    knex.raw(`DROP INDEX links_user_id_index;`),
-    knex.raw(`DROP INDEX links_address_index;`),
-    knex.raw(`DROP INDEX links_expire_in_index;`),
-    knex.raw(`DROP INDEX domains_address_index;`),
-    knex.raw(`DROP INDEX domains_user_id_index;`),
-    knex.raw(`DROP INDEX hosts_address_index;`),
-    knex.raw(`DROP INDEX visits_link_id_index;`),
-  ]);
-};
+  const { isMySQL } = getDialect(knex);
+
+  for (const [tableName, indexName] of INDEXES) {
+    if (isMySQL) {
+      if (await hasIndex(knex, tableName, indexName)) {
+        await knex.raw(`DROP INDEX ${indexName} ON ${tableName};`);
+      }
+    } else {
+      await knex.raw(`DROP INDEX IF EXISTS ${indexName};`);
+    }
+  }
+}
 
 module.exports = {
   up, 

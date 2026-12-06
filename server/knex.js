@@ -16,40 +16,43 @@ const db = knex({
         database: env.DB_NAME,
         user: env.DB_USER,
         password: env.DB_PASSWORD,
-        ssl: env.DB_SSL,
+        ssl: env.DB_SSL ? (isMySQL ? {} : true) : false,
       },
-  pool: {
-    min: env.DB_POOL_MIN,
-    max: env.DB_POOL_MAX,
-    ...(isSQLite && {
-      afterCreate(conn, done) {
-        try {
-          if (typeof conn.pragma === "function") {
-            conn.pragma("foreign_keys = ON");
-            conn.pragma("journal_mode = WAL");
-            conn.pragma("busy_timeout = 5000");
-            conn.pragma("synchronous = NORMAL");
-            done(null, conn);
-          } else if (typeof conn.run === "function") {
-            conn.run("PRAGMA foreign_keys = ON", err => {
-              if (err) return done(err, conn);
-              conn.run("PRAGMA journal_mode = WAL", err2 => {
-                if (err2) return done(err2, conn);
-                conn.run("PRAGMA busy_timeout = 5000", err3 => {
-                  if (err3) return done(err3, conn);
-                  conn.run("PRAGMA synchronous = NORMAL", err4 => done(err4, conn));
+  pool: isSQLite
+    ? {
+        min: 1,
+        max: 1,
+        afterCreate(conn, done) {
+          try {
+            if (typeof conn.pragma === "function") {
+              conn.pragma("foreign_keys = ON");
+              conn.pragma("journal_mode = WAL");
+              conn.pragma("busy_timeout = 5000");
+              conn.pragma("synchronous = NORMAL");
+              done(null, conn);
+            } else if (typeof conn.run === "function") {
+              conn.run("PRAGMA foreign_keys = ON", err => {
+                if (err) return done(err, conn);
+                conn.run("PRAGMA journal_mode = WAL", err2 => {
+                  if (err2) return done(err2, conn);
+                  conn.run("PRAGMA busy_timeout = 5000", err3 => {
+                    if (err3) return done(err3, conn);
+                    conn.run("PRAGMA synchronous = NORMAL", err4 => done(err4, conn));
+                  });
                 });
               });
-            });
-          } else {
-            done(null, conn);
+            } else {
+              done(null, conn);
+            }
+          } catch (err) {
+            done(err, conn);
           }
-        } catch (err) {
-          done(err, conn);
-        }
+        },
       }
-    }),
-  },
+    : {
+        min: env.DB_POOL_MIN,
+        max: env.DB_POOL_MAX,
+      },
   useNullAsDefault: true,
 });
 
@@ -57,6 +60,6 @@ db.isPostgres = isPostgres;
 db.isSQLite = isSQLite;
 db.isMySQL = isMySQL;
 
-db.compatibleILIKE = isPostgres ? "andWhereILike" : "andWhereLike";
+db.compatibleILIKE = "andWhereILike";
 
 module.exports = db;

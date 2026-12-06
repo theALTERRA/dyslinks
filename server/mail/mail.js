@@ -10,6 +10,9 @@ const mailConfig = {
   host: env.MAIL_HOST,
   port: env.MAIL_PORT,
   secure: env.MAIL_SECURE,
+  connectionTimeout: 10_000,
+  greetingTimeout: 10_000,
+  socketTimeout: 15_000,
   auth: env.MAIL_USER
     ? {
         user: env.MAIL_USER,
@@ -320,6 +323,9 @@ async function resetPasswordToken(user) {
 async function sendReportEmail(link) {
   if (!env.MAIL_ENABLED) {
     throw new Error("Attempting to send report email but email is not enabled.");
+  }
+  if (!env.REPORT_EMAIL) {
+    throw new Error("Attempting to send report email but REPORT_EMAIL is not configured.");
   }
 
   const email = buildReportEmail(link);

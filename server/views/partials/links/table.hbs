@@ -17,7 +17,6 @@
     hx-trigger="
       load once,
       reloadMainTable from:body,
-      click delay:100ms from:button.nav,
       input changed delay:500ms from:[name='search']"
     data-update-nav="true"
   >
@@ -62,6 +61,32 @@
         <input id="sort" name="sort" type="hidden" value="created_at" />
         <input id="order" name="order" type="hidden" value="desc" />
       </search>
+      <div class="mobile-table-actions">
+        <label class="checkbox mobile-select-all" for="mobile-select-all-links-checkbox">
+          <input
+            type="checkbox"
+            id="mobile-select-all-links-checkbox"
+            data-action="toggle-select-all-links"
+            disabled
+          />
+          <span>Select all</span>
+        </label>
+        <select
+          id="mobile-sort-links"
+          class="table-input mobile-sort-select"
+          aria-label="Sort links"
+          data-action="mobile-sort-links"
+        >
+          <option value="created_at:desc" selected>Newest first</option>
+          <option value="created_at:asc">Oldest first</option>
+          <option value="views:desc">Most views</option>
+          <option value="views:asc">Fewest views</option>
+          <option value="short_link:asc">Short link (A&#x2013;Z)</option>
+          <option value="short_link:desc">Short link (Z&#x2013;A)</option>
+          <option value="target:asc">Original URL (A&#x2013;Z)</option>
+          <option value="target:desc">Original URL (Z&#x2013;A)</option>
+        </select>
+      </div>
       <div id="bulk-action-bar" class="bulk-action-bar hidden">
         <span id="bulk-selected-count" class="bulk-selected-count">0 selected</span>
         <span class="bulk-action-divider" aria-hidden="true"></span>

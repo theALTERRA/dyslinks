@@ -190,13 +190,17 @@ function setToken(res, token) {
   res.cookie("token", token, {
     maxAge: 1000 * 60 * 60 * 24 * 7, // expire after seven days
     httpOnly: true,
-    secure: env.isProd,
+    secure: env.isProd && !isLocalDomain(env.DEFAULT_DOMAIN),
     sameSite: "Lax"
   });
 }
 
 function deleteCurrentToken(res) {
-  res.clearCookie("token", { httpOnly: true, secure: env.isProd, sameSite: "Lax" });
+  res.clearCookie("token", {
+    httpOnly: true,
+    secure: env.isProd && !isLocalDomain(env.DEFAULT_DOMAIN),
+    sameSite: "Lax"
+  });
 }
 
 function generateRandomPassword() {
@@ -206,17 +210,98 @@ function generateRandomPassword() {
 }
 
 async function generateId(query, domain_id) {
-  const address = nanoid();
-  const link = await query.link.find({ address, domain_id });
-  if (link) {
-    return generateId(query, domain_id)
-  };
-  return address;
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const address = nanoid();
+    if (preservedURLs.some(url => url.toLowerCase() === address.toLowerCase())) {
+      continue;
+    }
+    const link = await query.link.find({ address, domain_id });
+    if (!link) {
+      return address;
+    }
+  }
+  throw new CustomError("Could not generate a unique short link.", 500);
 }
 
+const BLOCKED_PROTOCOLS = new Set([
+  "javascript:",
+  "data:",
+  "vbscript:",
+  "file:",
+  "blob:",
+  "about:",
+  "filesystem:",
+]);
+
 function addProtocol(url) {
-  const hasProtocol = /^(\w+:|\/\/)/.test(url);
-  return hasProtocol ? url : "http://" + url;
+  if (typeof url !== "string") return url;
+  const trimmed = url.trim();
+  if (trimmed.startsWith("//")) return url;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) return url;
+  const schemeMatch = trimmed.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:)/);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1].toLowerCase();
+    if (
+      BLOCKED_PROTOCOLS.has(scheme) ||
+      ALLOWED_CUSTOM_PROTOCOLS.has(scheme) ||
+      scheme === "mailto:" ||
+      scheme === "tel:"
+    ) {
+      return url;
+    }
+  }
+  return "http://" + url;
+}
+
+function normalizeHostname(host) {
+  if (typeof host !== "string") return "";
+  return host
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .split(/[/?#]/)[0]
+    .replace(/^www\./i, "")
+    .replace(/\.+$/, "")
+    .toLowerCase();
+}
+
+function normalizeHostHeader(hostHeader, defaultDomain = env.DEFAULT_DOMAIN) {
+  const raw = typeof hostHeader === "string" ? hostHeader.trim() : "";
+  if (!raw) return { host: "", hostname: "" };
+
+  const cleaned = raw.replace(/^https?:\/\//i, "").split(/[/?#]/)[0];
+  let hostname = "";
+  let port = "";
+
+  if (cleaned.startsWith("[")) {
+    const match = cleaned.match(/^(\[[^\]]+\])(?:\.*)(?::(\d+))?\.?$/);
+    if (match) {
+      hostname = match[1].toLowerCase();
+      port = match[2] || "";
+    } else {
+      hostname = cleaned.replace(/\.+$/, "").toLowerCase();
+    }
+  } else {
+    const match = cleaned.match(/^([^:]+?)(?::(\d+))?$/);
+    if (match) {
+      hostname = match[1].replace(/^www\./i, "").replace(/\.+$/, "").toLowerCase();
+      port = match[2] || "";
+    } else {
+      hostname = cleaned.replace(/^www\./i, "").replace(/\.+$/, "").toLowerCase();
+    }
+  }
+
+  const defaultHost = normalizeHostname(defaultDomain);
+  const defaultHasPort = /:(\d+)$/.test(defaultHost.replace(/^\[[^\]]+\]/, ""));
+  const isDefaultPort = port === "80" || port === "443";
+  const host = port && (defaultHasPort || !isDefaultPort)
+    ? `${hostname}:${port}`
+    : hostname;
+
+  return { host, hostname };
+}
+
+function cleanDefaultDomain() {
+  return String(env.DEFAULT_DOMAIN || "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
 }
 
 function isLocalDomain(domain) {
@@ -225,12 +310,13 @@ function isLocalDomain(domain) {
 }
 
 function getSiteURL() {
-  const protocol = !env.isDev && !isLocalDomain(env.DEFAULT_DOMAIN) ? "https://" : "http://";
-  return `${protocol}${env.DEFAULT_DOMAIN}`;
+  const defaultDomain = cleanDefaultDomain();
+  const protocol = !env.isDev && !isLocalDomain(defaultDomain) ? "https://" : "http://";
+  return `${protocol}${defaultDomain}`;
 }
 
 function getShortURL(address, domain) {
-  const host = domain || env.DEFAULT_DOMAIN;
+  const host = domain ? String(domain).trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "") : cleanDefaultDomain();
   const protocol = (env.CUSTOM_DOMAIN_USE_HTTPS || !domain) && !env.isDev && !isLocalDomain(host) ? "https://" : "http://";
   const link = `${host}/${address}`;
   const url = `${protocol}${link}`;
@@ -327,6 +413,7 @@ const preservedURLs = [
   "create-user",
   "confirm-domain-delete-admin",
   "confirm-domain-ban",
+  "add-domain",
   "add-domain-form",
   "confirm-domain-delete",
   "get-report-email",
@@ -421,6 +508,7 @@ const sanitize = {
     banned: !!domain.banned,
     shared: !!domain.shared,
     homepage: domain.homepage || env.DEFAULT_DOMAIN,
+    is_http_homepage: isHttpUrl(domain.homepage),
     uuid: undefined,
     user_id: undefined,
     banned_by_id: undefined
@@ -433,6 +521,7 @@ const sanitize = {
       email: undefined,
       banned_by_id: undefined,
       domain_id: undefined,
+      domain_id_key: undefined,
       user_id: undefined,
       uuid: undefined,
       banned: !!link.banned,
@@ -450,6 +539,7 @@ const sanitize = {
       email: undefined,
       banned_by_id: undefined,
       domain_id: undefined,
+      domain_id_key: undefined,
       user_id: undefined,
       uuid: undefined,
       banned: !!link.banned,
@@ -460,7 +550,7 @@ const sanitize = {
       edit_expire_in: expireDiffMs !== null && expireDiffMs >= 60_000 ? ms(expireDiffMs, { long: true }) : "",
       password: !!link.password,
       is_http_target: isHttpUrl(link.target),
-      visit_count: link.visit_count.toLocaleString("en-US"),
+      visit_count: Number(link.visit_count ?? 0).toLocaleString("en-US"),
       link: getShortURL(link.address, link.domain),
     }
   },
@@ -470,15 +560,17 @@ const sanitize = {
     return {
       ...link,
       ...timestamps,
+      domain_id_key: undefined,
       domain: link.domain || env.DEFAULT_DOMAIN,
       id: link.uuid,
+      banned: !!link.banned,
       relative_created_at: getTimeAgo(timestamps.created_at),
       is_expired: expireDiffMs !== null && expireDiffMs <= 0,
       relative_expire_in: expireDiffMs !== null && expireDiffMs > 0 ? ms(expireDiffMs, { long: true }) : null,
       edit_expire_in: expireDiffMs !== null && expireDiffMs >= 60_000 ? ms(expireDiffMs, { long: true }) : "",
       password: !!link.password,
       is_http_target: isHttpUrl(link.target),
-      visit_count: link.visit_count.toLocaleString("en-US"),
+      visit_count: Number(link.visit_count ?? 0).toLocaleString("en-US"),
       link: getShortURL(link.address, link.domain)
     }
   },
@@ -487,7 +579,8 @@ const sanitize = {
     return {
       ...user,
       ...timestamps,
-      links_count: (user.links_count ?? 0).toLocaleString("en-US"),
+      banned: !!user.banned,
+      links_count: Number(user.links_count ?? 0).toLocaleString("en-US"),
       relative_created_at: getTimeAgo(timestamps.created_at),
       relative_updated_at: getTimeAgo(timestamps.updated_at),
     }
@@ -497,8 +590,10 @@ const sanitize = {
     return {
       ...domain,
       ...timestamps,
+      banned: !!domain.banned,
       shared: !!domain.shared,
-      links_count: (domain.links_count ?? 0).toLocaleString("en-US"),
+      is_http_homepage: isHttpUrl(domain.homepage),
+      links_count: Number(domain.links_count ?? 0).toLocaleString("en-US"),
       relative_created_at: getTimeAgo(timestamps.created_at),
       relative_updated_at: getTimeAgo(timestamps.updated_at),
     }
@@ -563,28 +658,42 @@ function registerHandlebarsHelpers() {
   hbs.registerHelper("json", function(context) {
     return JSON.stringify(context);
   });
-  
-  const blocks = {};
 
   hbs.registerHelper("extend", function(name, context) {
-      let block = blocks[name];
-      if (!block) {
-          block = blocks[name] = [];
-      }
-      block.push(context.fn(this));
+    const root = context?.data?.root;
+    if (!root) return;
+    if (!root._blocks) {
+      root._blocks = Object.create(null);
+    }
+    if (!root._blocks[name]) {
+      root._blocks[name] = [];
+    }
+    root._blocks[name].push(context.fn(this));
   });
 
-  hbs.registerHelper("block", function(name) {
-      const val = (blocks[name] || []).join("\n");
-      blocks[name] = [];
-      return val;
+  hbs.registerHelper("block", function(name, context) {
+    const blocks = context?.data?.root?._blocks;
+    if (!blocks || !blocks[name]) return "";
+    const val = blocks[name].join("\n");
+    blocks[name] = [];
+    return val;
   });
-  hbs.registerPartials(path.join(__dirname, "../views/partials"), function (err) {});
+
+  const defaultPartialsPath = path.join(__dirname, "../views/partials");
   const customPartialsPath = path.join(__dirname, "../../custom/views/partials");
   const customPartialsExist = fs.existsSync(customPartialsPath);
-  if (customPartialsExist) {
-    hbs.registerPartials(customPartialsPath, function (err) {});
-  }
+  hbs.registerPartials(defaultPartialsPath, function (err) {
+    if (err) {
+      console.warn("Could not register default partials:", err);
+    }
+    if (customPartialsExist) {
+      hbs.registerPartials(customPartialsPath, function (customErr) {
+        if (customErr) {
+          console.warn("Could not register custom partials:", customErr);
+        }
+      });
+    }
+  });
 }
 
 // grab custom styles file name from the custom/css folder
@@ -636,6 +745,8 @@ module.exports = {
   isSafeUrl,
   isUniqueConstraintError,
   isUnsafeObjectKey,
+  normalizeHostHeader,
+  normalizeHostname,
   parseBooleanQuery,
   parseDatetime,
   parseTimestamps,

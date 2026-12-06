@@ -15,12 +15,13 @@ async function createDomainTable(knex) {
         .integer("banned_by_id")
         .unsigned()
         .references("id")
-        .inTable("users");
+        .inTable("users")
+        .onDelete("SET NULL");
       table
         .string("address")
         .unique()
         .notNullable();
-      table.string("homepage").nullable();
+      table.string("homepage", 2040).nullable();
       table
         .integer("user_id")
         .unsigned();

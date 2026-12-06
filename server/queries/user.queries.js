@@ -2,6 +2,7 @@ const { addMinutes } = require("date-fns");
 const { randomUUID } = require("node:crypto");
 
 const { ROLES } = require("../consts");
+const knexUtils = require("../utils/knex");
 const utils = require("../utils");
 const redis = require("../redis");
 const knex = require("../knex");
@@ -17,10 +18,23 @@ function applyMatchConditions(queryBuilder, match) {
       } else {
         throw new Error(`Invalid query condition for ${key}`);
       }
+    } else if (value === null) {
+      queryBuilder.whereNull(key);
     } else {
       queryBuilder.andWhere(key, value);
     }
   });
+}
+
+function parsePositiveInt32(value) {
+  const trimmed = String(value).trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 2_147_483_647 ? parsed : null;
+}
+
+function normalizeEmail(email) {
+  return typeof email === "string" ? email.trim().toLowerCase() : email;
 }
 
 async function find(match) {
@@ -66,7 +80,7 @@ async function find(match) {
 
 async function add(params, user) {
   const data = {
-    email: params.email,
+    email: normalizeEmail(params.email),
     password: params.password,
     ...(params.role && { role: params.role }),
     ...(params.verified !== undefined && { verified: params.verified }),
@@ -82,8 +96,8 @@ async function add(params, user) {
     await knex("users").insert(data);
   }
   
-  if (env.REDIS_ENABLED) {
-    redis.remove.user(user);
+  if (user && env.REDIS_ENABLED) {
+    await redis.remove.user(user);
   }
   
   return {
@@ -96,47 +110,86 @@ async function update(match, update, methods) {
   const { user, updated_user } = await knex.transaction(async function(trx) {
     const query = trx("users");
     applyMatchConditions(query, match);
+    if (!knex.isSQLite) {
+      query.forUpdate();
+    }
 
     const user = await query.select("id", "apikey").first();
     if (!user) return {};
     
     const updateQuery = trx("users").where("id", user.id);
+    applyMatchConditions(updateQuery, match);
     if (methods?.increments) {
       methods.increments.forEach(columnName => {
         updateQuery.increment(columnName);
       });
     }
     
-    await updateQuery.update({ ...update, updated_at: utils.dateToUTC(new Date()) });
+    const affected = await updateQuery.update({ ...update, updated_at: utils.dateToUTC(new Date()) });
+    if (!affected) return {};
+
     const updated_user = await trx("users").where("id", user.id).first();
 
     return { user, updated_user };
   });
 
   if (env.REDIS_ENABLED && user) {
-    redis.remove.user(user);
-    redis.remove.user(updated_user);
+    await Promise.all([
+      redis.remove.user(user),
+      redis.remove.user(updated_user),
+    ]);
   }
 
   return updated_user;
 }
 
 async function remove(user) {
-  let userLinks = [];
-  let userDomains = [];
-  if (env.REDIS_ENABLED) {
-    [userLinks, userDomains] = await Promise.all([
-      knex("links").select("address", "domain_id").where("user_id", user.id),
-      knex("domains").select("address").where("user_id", user.id),
-    ]);
-  }
+  const { deletedUser, userLinks, userDomains } = await knex.transaction(async (trx) => {
+    let links = [];
+    let domains = [];
+    if (env.REDIS_ENABLED) {
+      [links, domains] = await Promise.all([
+        trx("links").select("id", "address", "domain_id").where("user_id", user.id),
+        trx("domains").select("address").where("user_id", user.id),
+      ]);
+    }
 
-  const deletedUser = await knex("users").where("id", user.id).delete();
-  
-  if (env.REDIS_ENABLED) {
-    redis.remove.user(user);
-    userLinks.forEach(redis.remove.link);
-    userDomains.forEach(redis.remove.domain);
+    await trx("users").where("banned_by_id", user.id).update({ banned_by_id: null });
+    await trx("domains").where("banned_by_id", user.id).update({ banned_by_id: null });
+    await trx("hosts").where("banned_by_id", user.id).update({ banned_by_id: null });
+    await trx("links").where("banned_by_id", user.id).update({ banned_by_id: null });
+
+    const deleted = await trx("users").where("id", user.id).delete();
+    return {
+      deletedUser: deleted,
+      userLinks: links,
+      userDomains: domains,
+    };
+  });
+
+  if (env.REDIS_ENABLED && deletedUser) {
+    const cacheKeys = [
+      "any-user",
+      user.id !== undefined && user.id !== null ? redis.key.userById(user.id) : null,
+      user.apikey ? redis.key.userByApiKey(user.apikey) : null,
+    ];
+
+    for (const link of userLinks) {
+      if (link.address) {
+        cacheKeys.push(redis.key.link(link.address, link.domain_id));
+      }
+      if (link.id !== undefined && link.id !== null) {
+        cacheKeys.push(redis.key.stats(link.id));
+      }
+    }
+
+    for (const domain of userDomains) {
+      if (domain.address) {
+        cacheKeys.push(redis.key.domain(domain.address));
+      }
+    }
+
+    await redis.safeDelMany(cacheKeys);
   }
   
   return !!deletedUser;
@@ -179,11 +232,11 @@ async function getAdmin(match, params) {
     .groupBy("d.domains");
   
   if (params?.search) {
-    const isNumericId = /^\d+$/.test(String(params.search).trim());
-    if (!isNumericId) {
-      query[knex.compatibleILIKE]("users.email", "%" + params.search + "%");
+    const parsedUserId = parsePositiveInt32(params.search);
+    if (parsedUserId === null) {
+      knexUtils.whereLikeEscaped(query, "users.email", params.search);
     } else {
-      query.andWhere("users.id", parseInt(params.search, 10));
+      query.andWhere("users.id", parsedUserId);
     }
   }
 
@@ -195,16 +248,20 @@ async function getAdmin(match, params) {
     query.andWhere("links_count", params?.links ? "is not" : "is", null);
   }
   
+  const domainsAgg = knex.isMySQL
+    ? knex.raw("group_concat(address SEPARATOR ', ') AS domains")
+    : knex.isSQLite
+    ? knex.raw("group_concat(address, ', ') AS domains")
+    : knex.raw("string_agg(address, ', ') AS domains");
+
   query.leftJoin(
     knex("domains")
-    .select("user_id", knex.isMySQL
-      ? knex.raw("group_concat(address SEPARATOR ', ') AS domains")
-      : knex.raw("string_agg(address, ', ') AS domains")
-    )
-    .groupBy("user_id").as("d"),
+      .select("user_id", domainsAgg)
+      .groupBy("user_id")
+      .as("d"),
     "users.id",
     "d.user_id"
-  )
+  );
   query.leftJoin(
     knex("links").select("user_id").count("* as links_count").groupBy("user_id").as("l"),
     "users.id",
@@ -221,35 +278,30 @@ async function totalAdmin(match, params) {
     .where(normalizeMatch(match));
 
   if (params?.search) {
-    const isNumericId = /^\d+$/.test(String(params.search).trim());
-    if (!isNumericId) {
-      query[knex.compatibleILIKE]("users.email", "%" + params.search + "%");
+    const parsedUserId = parsePositiveInt32(params.search);
+    if (parsedUserId === null) {
+      knexUtils.whereLikeEscaped(query, "users.email", params.search);
     } else {
-      query.andWhere("users.id", parseInt(params.search, 10));
+      query.andWhere("users.id", parsedUserId);
     }
   }
 
   if (params?.domains !== undefined) {
-    query.andWhere("domains", params?.domains ? "is not" : "is", null);
     query.leftJoin(
-      knex("domains")
-        .select("user_id", knex.isMySQL
-          ? knex.raw("group_concat(address SEPARATOR ', ') AS domains")
-          : knex.raw("string_agg(address, ', ') AS domains")
-        )
-        .groupBy("user_id").as("d"),
+      knex("domains").distinct("user_id").whereNotNull("user_id").as("d"),
       "users.id",
       "d.user_id"
     );
+    query.andWhere("d.user_id", params.domains ? "is not" : "is", null);
   }
 
   if (params?.links !== undefined) {
-    query.andWhere("links", params?.links ? "is not" : "is", null);
     query.leftJoin(
-      knex("links").select("user_id").count("* as links").groupBy("user_id").as("l"),
+      knex("links").distinct("user_id").whereNotNull("user_id").as("l"),
       "users.id",
       "l.user_id"
     );
+    query.andWhere("l.user_id", params.links ? "is not" : "is", null);
   }
 
   const [{ count }] = await query;
@@ -260,9 +312,9 @@ async function totalAdmin(match, params) {
 async function create(params) {
   const shouldGenerateVerification = env.MAIL_ENABLED && params.verification_email && !params.banned && !params.verified;
   let [user] = await knex("users").insert({
-    email: params.email,
+    email: normalizeEmail(params.email),
     password: params.password,
-    role: params.role ?? ROLES.USER,
+    role: params.role || ROLES.USER,
     verified: params.verified ?? false,
     banned: params.banned ?? false,
     ...(params.oidc_issuer && { oidc_issuer: params.oidc_issuer }),
@@ -315,7 +367,12 @@ async function clearDefaultDomain(domainId, keepUserId) {
   });
 
   if (env.REDIS_ENABLED && affectedUsers.length) {
-    affectedUsers.forEach(redis.remove.user);
+    const cacheKeys = [];
+    for (const u of affectedUsers) {
+      if (u.id !== undefined && u.id !== null) cacheKeys.push(redis.key.userById(u.id));
+      if (u.apikey) cacheKeys.push(redis.key.userByApiKey(u.apikey));
+    }
+    await redis.safeDelMany(cacheKeys);
   }
 }
 

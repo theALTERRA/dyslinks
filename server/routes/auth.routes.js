@@ -77,6 +77,10 @@ router.post(
   "/apikey",
   locals.viewTemplate("partials/settings/apikey"),
   asyncHandler(auth.jwt),
+  (req, res, next) => {
+    res.locals.user = req.user;
+    next();
+  },
   helpers.rateLimit({ window: 60, limit: 10 }),
   asyncHandler(auth.generateApiKey)
 );

@@ -15,7 +15,8 @@ async function createHostTable(knex) {
         .integer("banned_by_id")
         .unsigned()
         .references("id")
-        .inTable("users");
+        .inTable("users")
+        .onDelete("SET NULL");
       table.timestamps(false, true);
     });
   }

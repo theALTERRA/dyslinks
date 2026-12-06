@@ -33,10 +33,10 @@ app.disable("x-powered-by");
 // never use `true` (trust every hop): that lets any client spoof X-Forwarded-For
 // and bypass rate limits when the container port is reachable directly
 const trustProxy = String(env.TRUST_PROXY).trim().toLowerCase();
-if (["true", "t", "yes", "y", "on", "1"].includes(trustProxy)) {
-  app.set("trust proxy", "loopback, linklocal, uniquelocal");
-} else if (/^\d+$/.test(trustProxy) && trustProxy !== "0") {
+if (/^\d+$/.test(trustProxy) && trustProxy !== "0") {
   app.set("trust proxy", Number(trustProxy));
+} else if (["true", "t", "yes", "y", "on"].includes(trustProxy)) {
+  app.set("trust proxy", "loopback, linklocal, uniquelocal");
 } else if (!["false", "f", "no", "n", "off", "0", ""].includes(trustProxy)) {
   app.set("trust proxy", env.TRUST_PROXY);
 }
@@ -64,6 +64,10 @@ app.use(helmet({
 app.use(cookieParser());
 app.use(express.json({ limit: "100kb" }));
 app.use(express.urlencoded({ extended: true, limit: "100kb" }));
+app.use((req, res, next) => {
+  if (req.body === undefined) req.body = {};
+  next();
+});
 
 // use cookie sessions only when OIDC is enabled
 // because only OIDC is using it
@@ -77,7 +81,7 @@ if (env.OIDC_ENABLED) {
     keys: [oidcSessionKey],
     maxAge: 1000 * 60 * 15, // 15 minutes (only needed for OIDC PKCE handshake)
     httpOnly: true,
-    secure: env.isProd,
+    secure: env.isProd && !isLocalDefaultDomain,
     sameSite: "lax",
   }));
 }
@@ -110,6 +114,7 @@ app.use("/", routes.render);
 // handle api requests
 app.use("/api/v2", helpers.verifyOrigin, routes.api);
 app.use("/api", helpers.verifyOrigin, routes.api);
+app.use(["/api", "/api/v2"], (req, res) => res.status(404).json({ error: "Not found." }));
 
 // finally, redirect the short link to the target
 const redirectBasicAuthRateLimit = helpers.rateLimit({

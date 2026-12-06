@@ -21,19 +21,25 @@ function authenticate(type, error, isStrict, redirect) {
     if (req.user) return next();
 
     if (type === "oidc") {
-      const ready = await passportConfig.oidcReady;
+      const ready = await passportConfig.ensureOidcReady();
       if (!ready) {
         return next(new CustomError("OIDC authentication is unavailable.", 503));
       }
     }
 
     passport.authenticate(type, (err, user, info) => {
-      if (
-        (err || info instanceof Error) &&
-        type === "oidc"
-      ) {
-        return next(new CustomError("OIDC authentication failed.", 401));
-      };
+      if (type === "oidc" && (err || info instanceof Error || !user)) {
+        if (err) {
+          console.error("OIDC authentication error:", err);
+        }
+        if (err || info instanceof Error) {
+          return next(new CustomError("OIDC authentication failed.", 401));
+        }
+        const message =
+          (info && typeof info === "object" && typeof info.message === "string" && info.message) ||
+          "OIDC authentication failed.";
+        return next(new CustomError(message, 401));
+      }
 
       if (err) return next(err);
 
@@ -44,6 +50,9 @@ function authenticate(type, error, isStrict, redirect) {
         (user && isStrict && !user.verified) ||
         (user && user.banned))
       ) {
+        if (user && user.banned) {
+          utils.deleteCurrentToken(res);
+        }
         if (redirect === "page") {
           res.redirect("/logout");
           return;
@@ -72,7 +81,7 @@ function authenticate(type, error, isStrict, redirect) {
           "Sign up to get the verification link again.", 400));
       }
 
-      if (user) {
+      if (user && user.verified) {
         res.locals.isAdmin = utils.isAdmin(user);
         req.user = {
           ...user,
@@ -112,7 +121,9 @@ async function attachHeaderUser(req, res) {
   if (!req.cookies?.token) return;
   await new Promise((resolve) => {
     passport.authenticate("jwt", (err, user) => {
-      if (!err && user && !user.banned) {
+      if (!err && user && user.banned) {
+        utils.deleteCurrentToken(res);
+      } else if (!err && user && user.verified) {
         req.user = { ...user, admin: utils.isAdmin(user) };
         res.locals.user = req.user;
         res.locals.isAdmin = req.user.admin;
@@ -140,14 +151,26 @@ function customDomainAccess(req, res, next) {
 }
 
 async function signup(req, res) {
+  const email = String(req.body.email).trim().toLowerCase();
+
   if (!env.MAIL_ENABLED) {
     const salt = await bcrypt.genSalt(12);
     const password = await bcrypt.hash(req.body.password, salt);
-    const user = await query.user.create({
-      email: req.body.email,
-      password,
-      verified: true,
-    });
+    let user;
+    try {
+      user = await query.user.create({
+        email,
+        password,
+        verified: true,
+      });
+    } catch (err) {
+      if (utils.isUniqueConstraintError(err)) {
+        const error = "You can't use this email address.";
+        res.locals.errors = { email: error };
+        throw new CustomError(error, 400);
+      }
+      throw err;
+    }
 
     const token = utils.signToken(user);
 
@@ -174,7 +197,16 @@ async function signup(req, res) {
   } else {
     const salt = await bcrypt.genSalt(12);
     const password = await bcrypt.hash(req.body.password, salt);
-    user = await query.user.add({ email: req.body.email, password });
+    try {
+      user = await query.user.add({ email, password });
+    } catch (err) {
+      if (utils.isUniqueConstraintError(err)) {
+        const error = "You can't use this email address.";
+        res.locals.errors = { email: error };
+        throw new CustomError(error, 400);
+      }
+      throw err;
+    }
   }
   
   await mail.verification(user);
@@ -207,28 +239,37 @@ async function createAdminUser(req, res) {
   
   const salt = await bcrypt.genSalt(12);
   const password = await bcrypt.hash(req.body.password, salt);
+  const email = String(req.body.email).trim().toLowerCase();
 
-  const user = await knex.transaction(async (trx) => {
-    if (!knex.isSQLite) {
-      await trx.raw("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
-    }
-    const existing = await trx("users").select("id").first();
-    if (existing) {
+  let user;
+  try {
+    user = await knex.transaction(
+      async (trx) => {
+        const existing = await trx("users").select("id").first();
+        if (existing) {
+          throw new CustomError("Can not create the admin user because a user already exists.", 400);
+        }
+
+        const [inserted] = await trx("users").insert({
+          email,
+          password,
+          role: ROLES.ADMIN,
+          verified: true,
+        }, "*");
+
+        if (typeof inserted === "number") {
+          return trx("users").where("id", inserted).first();
+        }
+        return inserted;
+      },
+      !knex.isSQLite ? { isolationLevel: "serializable" } : undefined
+    );
+  } catch (err) {
+    if (err?.code === "40001" || utils.isUniqueConstraintError(err)) {
       throw new CustomError("Can not create the admin user because a user already exists.", 400);
     }
-
-    const [inserted] = await trx("users").insert({
-      email: req.body.email,
-      password,
-      role: ROLES.ADMIN,
-      verified: true,
-    }, "*");
-
-    if (typeof inserted === "number") {
-      return trx("users").where("id", inserted).first();
-    }
-    return inserted;
-  });
+    throw err;
+  }
 
   if (env.REDIS_ENABLED) {
     redis.safeDel("any-user");
@@ -261,6 +302,17 @@ function login(req, res) {
   }
   
   return res.status(200).send({ token });
+}
+
+function loginOidc(req, res) {
+  if (req.session) {
+    req.session = null;
+  }
+
+  const token = utils.signToken(req.user);
+  utils.deleteCurrentToken(res);
+  utils.setToken(res, token);
+  return res.redirect("/");
 }
 
 async function logout(req, res) {
@@ -299,13 +351,25 @@ async function logout(req, res) {
   return res.status(200).send({ message: "Logged out." });
 }
 
+function hasDifferentSessionCookie(req, userId) {
+  const existingToken = req.cookies?.token;
+  if (!existingToken) return false;
+  try {
+    const payload = JWT.verify(existingToken, env.JWT_SECRET, { algorithms: ["HS256"] });
+    return typeof payload?.sub === "number" && payload.sub !== userId;
+  } catch {
+    return false;
+  }
+}
+
 async function verify(req, res, next) {
   if (!req.params.verificationToken) return next();
 
   const user = await query.user.update(
     {
       verification_token: req.params.verificationToken,
-      verification_expires: [">", utils.dateToUTC(new Date())]
+      verification_expires: [">", utils.dateToUTC(new Date())],
+      banned: false,
     },
     {
       verified: true,
@@ -315,11 +379,13 @@ async function verify(req, res, next) {
   );
   
   if (user) {
-    const token = utils.signToken(user);
-    utils.deleteCurrentToken(res);
-    utils.setToken(res, token);
     res.locals.token_verified = true;
-    req.cookies.token = token;
+    if (!hasDifferentSessionCookie(req, user.id)) {
+      const token = utils.signToken(user);
+      utils.deleteCurrentToken(res);
+      utils.setToken(res, token);
+      req.cookies.token = token;
+    }
   }
   
   return next();
@@ -347,10 +413,10 @@ async function changePassword(req, res) {
   }
 
   const token = utils.signToken(user);
+  utils.deleteCurrentToken(res);
+  utils.setToken(res, token);
 
   if (req.isHTML) {
-    utils.deleteCurrentToken(res);
-    utils.setToken(res, token);
     res.setHeader("HX-Trigger-After-Swap", "resetChangePasswordForm");
     res.render("partials/settings/change_password", {
       success: "Password has been changed."
@@ -366,10 +432,6 @@ async function changePassword(req, res) {
 async function generateApiKey(req, res) {
   const rawApiKey = nanoid(40);
   const hashedApiKey = utils.hashApiKey(rawApiKey);
-
-  if (env.REDIS_ENABLED) {
-    redis.remove.user(req.user);
-  }
 
   const user = await query.user.update({ id: req.user.id }, { apikey: hashedApiKey });
 
@@ -389,8 +451,9 @@ async function generateApiKey(req, res) {
 }
 
 async function resetPassword(req, res) {
+  const email = String(req.body.email).trim().toLowerCase();
   const user = await query.user.update(
-    { email: req.body.email },
+    { email, banned: false },
     {
       reset_password_token: randomUUID(),
       reset_password_expires: utils.dateToUTC(addMinutes(new Date(), 30))
@@ -424,21 +487,28 @@ async function newPassword(req, res) {
   const user = await query.user.update(
     {
       reset_password_token,
-      reset_password_expires: [">", utils.dateToUTC(new Date())]
+      reset_password_expires: [">", utils.dateToUTC(new Date())],
+      banned: false,
     },
     { 
       reset_password_expires: null, 
       reset_password_token: null,
+      apikey: null,
       password,
     },
     { increments: ["token_version"] }
   );
 
   if (!user) {
-    throw new CustomError("Could not set the password. Please try again later.");
+    throw new CustomError("Reset password token is invalid or expired.", 400);
   }
 
-  res.render("partials/reset_password/new_password_success");
+  if (req.isHTML) {
+    res.render("partials/reset_password/new_password_success");
+    return;
+  }
+
+  return res.status(200).send({ message: "Your password has been reset." });
 }
 
 async function changeEmailRequest(req, res) {
@@ -502,21 +572,29 @@ async function changeEmail(req, res, next) {
     const previousEmail = foundUser.email;
     const newEmail = foundUser.change_email_address;
 
-    const user = await query.user.update(
-      {
-        id: foundUser.id,
-        change_email_token: changeEmailToken,
-        change_email_expires: [">", nowUTC],
-        banned: false,
-      },
-      {
-        change_email_token: null,
-        change_email_expires: null,
-        change_email_address: null,
-        email: newEmail
-      },
-      { increments: ["token_version"] }
-    );
+    let user;
+    try {
+      user = await query.user.update(
+        {
+          id: foundUser.id,
+          change_email_token: changeEmailToken,
+          change_email_expires: [">", nowUTC],
+          banned: false,
+        },
+        {
+          change_email_token: null,
+          change_email_expires: null,
+          change_email_address: null,
+          email: newEmail
+        },
+        { increments: ["token_version"] }
+      );
+    } catch (err) {
+      if (utils.isUniqueConstraintError(err)) {
+        return next();
+      }
+      throw err;
+    }
   
     if (user) {
       if (env.MAIL_ENABLED) {
@@ -524,11 +602,13 @@ async function changeEmail(req, res, next) {
           console.error("Send email-changed notice error:", err?.message || err);
         });
       }
-      const token = utils.signToken(user);
-      utils.deleteCurrentToken(res);
-      utils.setToken(res, token);
       res.locals.token_verified = true;
-      req.cookies.token = token;
+      if (!hasDifferentSessionCookie(req, user.id)) {
+        const token = utils.signToken(user);
+        utils.deleteCurrentToken(res);
+        utils.setToken(res, token);
+        req.cookies.token = token;
+      }
     }
   }
   return next();
@@ -572,6 +652,7 @@ module.exports = {
   jwtPage,
   local,
   login,
+  loginOidc,
   logout,
   newPassword,
   oidc,

@@ -11,6 +11,7 @@ if (env.REDIS_ENABLED) {
     db: env.REDIS_DB,
     connectTimeout: 5000,
     maxRetriesPerRequest: 1,
+    enableOfflineQueue: false,
     ...(env.REDIS_PASSWORD && { password: env.REDIS_PASSWORD })
   });
 
@@ -21,9 +22,9 @@ if (env.REDIS_ENABLED) {
 
 const key = {
   link: (address, domain_id) => `l:${address}:${domain_id || ""}`,
-  domain: (address) => `d:${address}`,
+  domain: (address) => `d:${String(address || "").toLowerCase()}`,
   stats: (link_id) => `s:${link_id}`,
-  host: (address) => `h:${address}`,
+  host: (address) => `h:${String(address || "").toLowerCase()}`,
   userById: (id) => `u:id:${id}`,
   userByApiKey: (apikeyHash) => `u:apikey:${apikeyHash}`
 };
@@ -67,6 +68,22 @@ function safeDel(cacheKey) {
   }
 }
 
+async function safeDelMany(keys) {
+  if (!client || !Array.isArray(keys) || keys.length === 0) return;
+  const uniqueKeys = [...new Set(keys.filter((k) => typeof k === "string" && k.length > 0))];
+  if (uniqueKeys.length === 0) return;
+
+  const CHUNK_SIZE = 500;
+  for (let i = 0; i < uniqueKeys.length; i += CHUNK_SIZE) {
+    const chunk = uniqueKeys.slice(i, i + CHUNK_SIZE);
+    try {
+      await client.del(...chunk);
+    } catch (err) {
+      console.error("Redis del error:", err?.message || err);
+    }
+  }
+}
+
 async function ping(timeoutMs = 2000) {
   if (!client) return true;
   let timer;
@@ -95,16 +112,20 @@ async function close() {
 
 const remove = {
   domain: (domain) => {
-    if (!domain) return Promise.resolve();
+    if (!domain?.address) return Promise.resolve();
     return safeDel(key.domain(domain.address));
   },
   host: (host) => {
-    if (!host) return Promise.resolve();
+    if (!host?.address) return Promise.resolve();
     return safeDel(key.host(host.address));
   },
   link: (link) => {
-    if (!link) return Promise.resolve();
+    if (!link?.address) return Promise.resolve();
     return safeDel(key.link(link.address, link.domain_id));
+  },
+  stats: (link_id) => {
+    if (link_id === undefined || link_id === null || link_id === "") return Promise.resolve();
+    return safeDel(key.stats(link_id));
   },
   user: (user) => {
     if (!user) return Promise.resolve();
@@ -127,6 +148,7 @@ module.exports = {
   ping,
   remove,
   safeDel,
+  safeDelMany,
   safeGetJSON,
   safeSet,
 };

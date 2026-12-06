@@ -9,6 +9,7 @@ async function createVisitTable(knex) {
         .notNullable()
         .defaultTo(knex.fn.now());
       table.dateTime("updated_at").defaultTo(knex.fn.now());
+      table.string("hour_bucket", 19).nullable();
       table
         .integer("link_id")
         .unsigned();
@@ -87,10 +88,17 @@ async function createVisitTable(knex) {
     });
   }
 
+  const { driverName } = knex.client;
+  const isSQLite = driverName === "sqlite3" || driverName === "better-sqlite3";
+
   const hasUpdatedAt = await knex.schema.hasColumn("visits", "updated_at");
   if (!hasUpdatedAt) {
     await knex.schema.alterTable("visits", table => {
-      table.dateTime("updated_at").defaultTo(knex.fn.now());
+      if (isSQLite) {
+        table.dateTime("updated_at").nullable();
+      } else {
+        table.dateTime("updated_at").defaultTo(knex.fn.now());
+      }
     });
   }
 }

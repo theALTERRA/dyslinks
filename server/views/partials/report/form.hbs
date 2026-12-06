@@ -3,12 +3,13 @@
   hx-post="/api/links/report"
   hx-sync="this:abort"
   hx-swap="outerHTML"
+  novalidate
 >
   {{#if message}}
     <p class="success" role="status">{{message}}</p>
   {{else}}
     <div class="inputs-wrapper">
-      <div class="field {{#if errors.link}}error{{/if}}">
+      <div class="field {{#if errors.link}}error{{else if error}}error{{/if}}">
         <label for="link">URL containing malware/scam:</label>
         <input
           type="url"
@@ -17,8 +18,10 @@
           name="link"
           placeholder="{{default_domain}}/example"
           hx-preserve="true"
+          data-error="report-error"
           required
-          {{#if error}}aria-invalid="true" aria-describedby="report-error"{{/if}}
+          aria-invalid="{{#if error}}true{{else}}false{{/if}}"
+          {{#if error}}aria-describedby="report-error"{{/if}}
         />
       </div>
       <button type="submit" class="primary">

@@ -5,12 +5,14 @@
       Link has been banned and removed because of
       <span class="bold underline">malware or scam</span>.
     </h1>
-    <p class="banned-subtitle">
-      If you noticed a malware/scam link shortened by {{default_domain}},
-      <a href="{{site_url}}/report">
-        send us a report
-      </a>.
-    </p>
+    {{#if report_email}}
+      <p class="banned-subtitle">
+        If you noticed a malware/scam link shortened by {{default_domain}},
+        <a href="{{site_url}}/report">
+          send us a report
+        </a>.
+      </p>
+    {{/if}}
   </section>
 </main>
 {{> footer}}

@@ -3,6 +3,7 @@ FROM node:26-alpine
 
 # use production node environment by default
 ENV NODE_ENV=production
+ENV DB_FILENAME=/var/lib/dyslinks/data.sqlite
 
 # set working directory.
 WORKDIR /dyslinks
@@ -15,12 +16,10 @@ RUN --mount=type=bind,source=package.json,target=package.json \
     --mount=type=cache,target=/root/.npm \
     npm ci --omit=dev --ignore-scripts
 
-RUN mkdir -p /var/lib/dyslinks
+# copy the rest of source files into the image (owned by root so app code is read-only for node)
+COPY . .
 
-# copy the rest of source files into the image
-COPY --chown=node:node . .
-
-RUN chown -R node:node /var/lib/dyslinks
+RUN mkdir -p /var/lib/dyslinks /dyslinks/custom && chown -R node:node /var/lib/dyslinks /dyslinks/custom
 
 # run as non-root user
 USER node

@@ -6,6 +6,8 @@ node_modules
 !.example.env
 db/
 docs/
+logs/
+dump.rdb
 server/tests/
 docker-compose*.yml
 README.md
@@ -13,6 +15,8 @@ README.md
 *.sqlite-wal
 *.sqlite-shm
 *.db
+*.db-wal
+*.db-shm
 .DS_Store
 npm-debug.log*
 .agents/

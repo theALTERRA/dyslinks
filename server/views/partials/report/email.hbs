@@ -1,17 +1,20 @@
 <div id="report-email">
   {{#unless report_email_address}}
-    <button 
+    <button
       type="button"
       class="link"
       hx-get="/get-report-email"
       hx-sync="this:abort"
-      hx-swap="innerHTML"
+      hx-swap="outerHTML"
       hx-target="#report-email"
     >
       <span class="eye-icon">{{> icons/eye}}</span>
       <span>{{> icons/spinner}}</span>
       show email address
     </button>
+    {{#if error}}
+      <p class="error" role="alert">{{error}}</p>
+    {{/if}}
   {{else}}
     {{report_email_address}}
   {{/unless}}

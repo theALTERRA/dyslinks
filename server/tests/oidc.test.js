@@ -5,6 +5,8 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
+const bcrypt = require("bcryptjs");
+const knexLib = require("knex");
 const { spawn } = require("node:child_process");
 
 function base64url(input) {
@@ -82,8 +84,16 @@ function startMockOIDCProvider() {
           }
 
           const now = Math.floor(Date.now() / 1000);
-          const sub = record.unverified ? "oidc-unverified-456" : "oidc-user-123";
-          const accessToken = record.unverified ? "mock-unverified-token" : "mock-access-token";
+          const sub = record.unverified
+            ? "oidc-unverified-456"
+            : record.prereg
+              ? "oidc-prereg-789"
+              : "oidc-user-123";
+          const accessToken = record.unverified
+            ? "mock-unverified-token"
+            : record.prereg
+              ? "mock-prereg-token"
+              : "mock-access-token";
           const idToken = signRS256(
             {
               iss: issuer,
@@ -121,6 +131,17 @@ function startMockOIDCProvider() {
           );
           return;
         }
+        if (req.headers.authorization === "Bearer mock-prereg-token") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              sub: "oidc-prereg-789",
+              email: "prereg@example.com",
+              email_verified: true,
+            })
+          );
+          return;
+        }
         if (req.headers.authorization !== "Bearer mock-access-token") {
           res.writeHead(401, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: "invalid_token" }));
@@ -147,9 +168,9 @@ function startMockOIDCProvider() {
       resolve({
         server,
         issuer,
-        issueCode({ codeChallenge, nonce, unverified = false }) {
+        issueCode({ codeChallenge, nonce, unverified = false, prereg = false }) {
           const code = crypto.randomBytes(16).toString("hex");
-          codes.set(code, { codeChallenge, nonce, unverified });
+          codes.set(code, { codeChallenge, nonce, unverified, prereg });
           return code;
         },
       });
@@ -177,6 +198,7 @@ test("openid-client v6 end-to-end OIDC PKCE authorization, callback, UserInfo, a
 
   const env = {
     ...process.env,
+    DYSLINKS_DISABLE_DOTENV: "true",
     NODE_ENV: "development",
     PORT: String(appPort),
     DEFAULT_DOMAIN: `127.0.0.1:${appPort}`,
@@ -185,6 +207,7 @@ test("openid-client v6 end-to-end OIDC PKCE authorization, callback, UserInfo, a
     DB_FILENAME: dbFile,
     REDIS_ENABLED: "false",
     DISALLOW_REGISTRATION: "true",
+    DISALLOW_LOGIN_FORM: "false",
     OIDC_ENABLED: "true",
     OIDC_ISSUER: mockIdp.issuer,
     OIDC_CLIENT_ID: "test-client-id",
@@ -208,6 +231,27 @@ test("openid-client v6 end-to-end OIDC PKCE authorization, callback, UserInfo, a
     mig.stderr.on("data", (d) => (stderr += d));
     mig.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`Migrate failed (${code}): ${stderr}`))));
   });
+
+  // Seed a pre-registered unverified local account to verify OIDC takeover protection
+  const preregPassword = "PreRegPassword123!";
+  const preregPasswordHash = bcrypt.hashSync(preregPassword, 10);
+  const setupDb = knexLib({
+    client: "better-sqlite3",
+    connection: { filename: dbFile },
+    useNullAsDefault: true,
+  });
+  try {
+    await setupDb("users").insert({
+      email: "prereg@example.com",
+      password: preregPasswordHash,
+      role: "USER",
+      verified: false,
+      verification_token: "pending-verification-token",
+      token_version: 0,
+    });
+  } finally {
+    await setupDb.destroy();
+  }
 
   // Boot Dyslinks server with OIDC enabled
   const appProc = spawn(process.execPath, [path.resolve(__dirname, "../server.js")], {
@@ -271,10 +315,11 @@ test("openid-client v6 end-to-end OIDC PKCE authorization, callback, UserInfo, a
         Cookie: cookieHeader,
       },
     });
-    assert.equal(cbRes.status, 200, `Expected 200 on OIDC callback, got ${cbRes.status}: ${appStderr}`);
+    assert.equal(cbRes.status, 302, `Expected 302 on OIDC callback, got ${cbRes.status}: ${appStderr}`);
+    assert.equal(cbRes.headers.get("location"), "/");
 
     const cbCookies = cbRes.headers.getSetCookie();
-    const tokenCookie = cbCookies.find((c) => c.startsWith("token="));
+    const tokenCookie = cbCookies.find((c) => /^token=[^;]/.test(c));
     assert.ok(tokenCookie, "Expected Dyslinks JWT token cookie to be set after OIDC login");
 
     // Step 3: Verify authenticated session works against /api/users
@@ -287,6 +332,94 @@ test("openid-client v6 end-to-end OIDC PKCE authorization, callback, UserInfo, a
     assert.equal(meRes.status, 200);
     const me = await meRes.json();
     assert.equal(me.email, "oidc-user@example.com");
+
+    // Step 3b: Authenticated GET /login/oidc with Accept: application/json must redirect 302 to / and NEVER return { token } JSON
+    const authedOidcRes = await fetch(`${appUrl}/login/oidc`, {
+      redirect: "manual",
+      headers: {
+        Accept: "application/json",
+        Cookie: tokenCookie.split(";")[0],
+      },
+    });
+    assert.equal(authedOidcRes.status, 302);
+    assert.equal(authedOidcRes.headers.get("location"), "/");
+    const authedOidcBody = await authedOidcRes.text();
+    let authedOidcJson = null;
+    try {
+      authedOidcJson = JSON.parse(authedOidcBody);
+    } catch {}
+    assert.equal(authedOidcJson?.token, undefined, "GET /login/oidc must never return { token } JSON");
+
+    // Step 3c: Pre-registered unverified local account linked via verified OIDC rotates password, sets verified=true, and rejects old password
+    const initPrereg = await fetch(`${appUrl}/login/oidc`, {
+      redirect: "manual",
+      headers: { Accept: "text/html" },
+    });
+    assert.equal(initPrereg.status, 302);
+    const preregAuthUrl = new URL(initPrereg.headers.get("location"));
+    const preregSessionCookie = initPrereg.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+    const preregCode = mockIdp.issueCode({
+      codeChallenge: preregAuthUrl.searchParams.get("code_challenge"),
+      nonce: preregAuthUrl.searchParams.get("nonce"),
+      prereg: true,
+    });
+    const preregCbUrl = new URL(`${appUrl}/login/oidc`);
+    preregCbUrl.searchParams.set("code", preregCode);
+    if (preregAuthUrl.searchParams.get("state")) {
+      preregCbUrl.searchParams.set("state", preregAuthUrl.searchParams.get("state"));
+    }
+
+    const preregCbRes = await fetch(preregCbUrl, {
+      redirect: "manual",
+      headers: { Accept: "application/json", Cookie: preregSessionCookie },
+    });
+    assert.equal(preregCbRes.status, 302);
+    assert.equal(preregCbRes.headers.get("location"), "/");
+    const preregCbBody = await preregCbRes.text();
+    let preregCbJson = null;
+    try {
+      preregCbJson = JSON.parse(preregCbBody);
+    } catch {}
+    assert.equal(preregCbJson?.token, undefined, "OIDC callback must never return { token } JSON");
+    const preregTokenCookie = preregCbRes.headers.getSetCookie().find((c) => /^token=[^;]/.test(c));
+    assert.ok(preregTokenCookie, "Expected token cookie after linking pre-registered unverified account");
+
+    const preregMeRes = await fetch(`${appUrl}/api/users`, {
+      headers: {
+        Accept: "application/json",
+        Cookie: preregTokenCookie.split(";")[0],
+      },
+    });
+    assert.equal(preregMeRes.status, 200);
+    const preregMe = await preregMeRes.json();
+    assert.equal(preregMe.email, "prereg@example.com");
+
+    // Pre-registered local password must be rejected after OIDC linking
+    const oldPwdLogin = await fetch(`${appUrl}/api/auth/login`, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ email: "prereg@example.com", password: preregPassword }),
+    });
+    assert.equal(oldPwdLogin.status, 401);
+
+    const verifyDb = knexLib({
+      client: "better-sqlite3",
+      connection: { filename: dbFile },
+      useNullAsDefault: true,
+    });
+    try {
+      const preregRow = await verifyDb("users").where({ email: "prereg@example.com" }).first();
+      assert.equal(Boolean(preregRow.verified), true);
+      assert.notEqual(preregRow.password, preregPasswordHash);
+      assert.equal(preregRow.oidc_sub, "oidc-prereg-789");
+      assert.equal(preregRow.verification_token, null);
+      assert.ok(preregRow.token_version >= 1);
+    } finally {
+      await verifyDb.destroy();
+    }
 
     // Step 4: Verify fail-closed email_verified (omitted email_verified must be rejected)
     const initUnverified = await fetch(`${appUrl}/login/oidc`, {
@@ -311,14 +444,21 @@ test("openid-client v6 end-to-end OIDC PKCE authorization, callback, UserInfo, a
     });
     assert.equal(unvCbRes.status, 401);
   } finally {
-    appProc.kill("SIGTERM");
-    await new Promise((resolve) => {
-      appProc.once("exit", resolve);
-      setTimeout(() => {
-        appProc.kill("SIGKILL");
-        resolve();
-      }, 3000);
-    });
+    if (appProc.exitCode === null && appProc.signalCode === null) {
+      appProc.kill("SIGTERM");
+      await new Promise((resolve) => {
+        const killTimer = setTimeout(() => {
+          if (appProc.exitCode === null && appProc.signalCode === null) {
+            appProc.kill("SIGKILL");
+          }
+          resolve();
+        }, 3000);
+        appProc.once("exit", () => {
+          clearTimeout(killTimer);
+          resolve();
+        });
+      });
+    }
     await new Promise((resolve) => mockIdp.server.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

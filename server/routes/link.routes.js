@@ -31,6 +31,8 @@ router.get(
   asyncHandler(link.getAdmin)
 );
 
+router.options("/", cors());
+
 router.post(
   "/",
   cors(),
@@ -124,7 +126,7 @@ router.post(
 router.post(
   "/report",
   locals.viewTemplate("partials/report/form"),
-  auth.featureAccess([env.MAIL_ENABLED]),
+  auth.featureAccess([env.MAIL_ENABLED, env.REPORT_EMAIL]),
   helpers.rateLimit({ window: 60, limit: 5 }),
   validators.reportLink,
   asyncHandler(helpers.verify),

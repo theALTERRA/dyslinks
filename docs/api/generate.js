@@ -14,8 +14,8 @@ const Template = (output, { api, title, redoc }) =>
 		<title>${title}</title>
 	</head>
 	<body>
-		<redoc spec-url="${api}" />
-		<script src="${redoc}"></script>
+		<redoc spec-url="${api}"></redoc>
+		<script type="module" src="${redoc}"></script>
 	</body>
 </html>
 `);
@@ -42,6 +42,8 @@ module.exports = (async () => {
 			title: api.info.title,
 			redoc: redocFile
 		}),
-
 	]);
-})();
+})().catch((err) => {
+	console.error(err);
+	process.exit(1);
+});

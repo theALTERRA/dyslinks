@@ -8,6 +8,7 @@ const path = require("node:path");
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dyslinks-bulk-"));
 const dbFile = path.join(tmpDir, "bulk.sqlite");
 
+process.env.DYSLINKS_DISABLE_DOTENV = "true";
 process.env.NODE_ENV = "production";
 process.env.JWT_SECRET = crypto.randomBytes(32).toString("hex");
 process.env.DEFAULT_DOMAIN = "localhost:3000";

@@ -69,13 +69,36 @@ function createElement({
     indeterminate,
     open: false,
     parentNode,
+    get parentElement() {
+      return this.parentNode;
+    },
     children,
     previousElementSibling: null,
     popoverShowCount: 0,
     popoverHideCount: 0,
     focused: false,
+    get className() {
+      return Array.from(this.classList).join(" ");
+    },
+    set className(val) {
+      for (const cls of Array.from(this.classList)) {
+        this.classList.remove(cls);
+      }
+      String(val || "")
+        .split(/\s+/)
+        .filter(Boolean)
+        .forEach((cls) => this.classList.add(cls));
+    },
     focus() {
       this.focused = true;
+    },
+    append(...nodes) {
+      for (const node of nodes) {
+        if (node && typeof node === "object") {
+          node.parentNode = this;
+        }
+        this.children.push(node);
+      }
     },
     contains(node) {
       let cur = node;
@@ -98,6 +121,9 @@ function createElement({
       attributes.delete(name);
     },
     replaceChildren(...nodes) {
+      nodes.forEach((n) => {
+        if (n && typeof n === "object") n.parentNode = this;
+      });
       this.children = [...nodes];
       this.textContent = nodes.map((n) => (typeof n === "string" ? n : n.textContent || "")).join("");
     },
@@ -142,6 +168,9 @@ function createElement({
       if (selector === "p.error[id]") {
         return this.tagName === "P" && this.classList.contains("error") && Boolean(this.id);
       }
+      if (selector === "p.error") {
+        return this.tagName === "P" && this.classList.contains("error");
+      }
       if (selector === '[aria-invalid="true"]') return this.getAttribute("aria-invalid") === "true";
       if (selector === "#apikey") return this.id === "apikey";
       if (selector === "#shorturl, #apikey, .short-link-wrapper, .short-link") {
@@ -152,6 +181,16 @@ function createElement({
         return this.getAttribute("role") === "tab" || this.tagName === "A" || this.tagName === "BUTTON";
       }
       if (selector === ".bulk-delete-label") return this.classList.contains("bulk-delete-label");
+      if (selector === ".content-wrapper") return this.classList.contains("content-wrapper");
+      if (selector === "dialog.dialog, .dialog") {
+        return (this.tagName === "DIALOG" && this.classList.contains("dialog")) || this.classList.contains("dialog");
+      }
+      if (selector === "dialog.dialog") return this.tagName === "DIALOG" && this.classList.contains("dialog");
+      if (selector === ".dialog") return this.classList.contains("dialog");
+      const sortBtnMatch = selector.match(/^button\[data-sort="([^"]+)"\]$/);
+      if (sortBtnMatch) {
+        return this.tagName === "BUTTON" && Boolean(this.dataset && this.dataset.sort === sortBtnMatch[1]);
+      }
       return false;
     },
     querySelector(selector) {
@@ -229,7 +268,21 @@ function loadMainScript(options = {}) {
 
   const searchInput = createElement({ tagName: "input", id: "search", value: "" });
   const filterDomainSelect = createElement({ tagName: "select", id: "filter-domain", value: "", dataset: { action: "filter-domain" } });
+  const mobileSortSelect = createElement({
+    tagName: "select",
+    id: "mobile-sort-links",
+    value: "created_at:desc",
+    dataset: { action: "mobile-sort-links" },
+  });
+  mobileSortSelect.options = [
+    { value: "created_at:desc", textContent: "Newest" },
+    { value: "created_at:asc", textContent: "Oldest" },
+    { value: "views:desc", textContent: "Most views" },
+    { value: "target:asc", textContent: "URL A–Z" },
+  ];
+  mobileSortSelect.selectedIndex = 0;
   const selectAllCheckbox = createElement({ tagName: "input", id: "select-all-links-checkbox", dataset: { action: "toggle-select-all-links-checkbox" }, disabled: true });
+  const mobileSelectAllCheckbox = createElement({ tagName: "input", id: "mobile-select-all-links-checkbox", dataset: { action: "toggle-select-all-links-checkbox" }, disabled: true });
   const bulkSelectedCount = createElement({ tagName: "span", id: "bulk-selected-count", textContent: "0 selected" });
   const bulkDeleteLabel = createElement({ tagName: "span", textContent: "Delete selected", classes: ["bulk-delete-label"] });
   const bulkDeleteBtn = createElement({ tagName: "button", id: "bulk-delete-links-btn", classes: ["hidden"], dataset: { action: "open-bulk-delete" }, children: [bulkDeleteLabel] });
@@ -237,7 +290,15 @@ function loadMainScript(options = {}) {
   const bannerText = createElement({ tagName: "span", id: "bulk-select-banner-text" });
   const bannerAction = createElement({ tagName: "button", id: "bulk-select-banner-action", dataset: { action: "select-all-matching" } });
   const banner = createElement({ tagName: "div", id: "bulk-select-banner", classes: ["hidden"], children: [bannerText, bannerAction] });
-  const linkDialog = createElement({ tagName: "dialog", id: "link-dialog", classes: ["dialog"], attrs: { closedby: "any" } });
+  const linkDialogContentWrapper = createElement({ tagName: "div", classes: ["content-wrapper"] });
+  const linkDialog = createElement({
+    tagName: "dialog",
+    id: "link-dialog",
+    classes: ["dialog"],
+    attrs: { closedby: "any" },
+    children: [linkDialogContentWrapper],
+  });
+  const appendedScripts = [];
   const appToastMessage = createElement({ tagName: "span", id: "app-toast-message" });
   const appToast = createElement({ tagName: "div", id: "app-toast", classes: ["app-toast"], attrs: { popover: "manual" }, children: [appToastMessage] });
   const liveAnnouncer = createElement({ tagName: "div", id: "live-announcer" });
@@ -266,7 +327,9 @@ function loadMainScript(options = {}) {
     order: orderInput,
     search: searchInput,
     "filter-domain": filterDomainSelect,
+    "mobile-sort-links": mobileSortSelect,
     "select-all-links-checkbox": selectAllCheckbox,
+    "mobile-select-all-links-checkbox": mobileSelectAllCheckbox,
     "bulk-action-bar": bulkActionBar,
     "bulk-selected-count": bulkSelectedCount,
     "bulk-delete-links-btn": bulkDeleteBtn,
@@ -289,10 +352,19 @@ function loadMainScript(options = {}) {
     nodeType: 9,
     textContent: null,
     activeElement: null,
+    head: {
+      appendChild(el) {
+        appendedScripts.push(el);
+        return el;
+      },
+    },
     body: {
       addEventListener(type, fn) {
         (listeners.body[type] ||= []).push(fn);
       },
+    },
+    createElement(tagName) {
+      return createElement({ tagName });
     },
     ...(options.supportsAriaNotify ? {
       ariaNotify(msg) {
@@ -309,7 +381,10 @@ function loadMainScript(options = {}) {
       if (selector === "#total") return totalInput;
       if (selector === "#limit") return limitInput;
       if (selector === "#skip") return skipInput;
+      if (selector === "#links-data-table thead") return thead;
       if (selector === "dialog.dialog[open]") return linkDialog.open ? linkDialog : null;
+      if (selector === ".dialog.open") return linkDialog.classList.contains("open") ? linkDialog : null;
+      if (selector === ".dialog") return linkDialog;
       return null;
     },
     querySelectorAll(selector) {
@@ -381,7 +456,9 @@ function loadMainScript(options = {}) {
     orderInput,
     searchInput,
     filterDomainSelect,
+    mobileSortSelect,
     selectAllCheckbox,
+    mobileSelectAllCheckbox,
     bulkActionBar,
     bulkSelectedCount,
     bulkDeleteBtn,
@@ -390,6 +467,8 @@ function loadMainScript(options = {}) {
     bannerText,
     bannerAction,
     linkDialog,
+    linkDialogContentWrapper,
+    appendedScripts,
     tableFooter,
     paginationInfo,
     totalBadge,
@@ -747,4 +826,238 @@ test("selected table row highlight uses opaque tokens without column-seam right-
   }
   assert.doesNotMatch(css, /td\.right-fade::after/, "should not overlay pseudo-element fades across table columns");
   assert.match(css, /table\.data-table tbody tr\.selected:hover\s*\{[^}]*--table-tr-selected-hover-bg-color/);
+});
+
+test("admin select filter with data-action=reset-table-nav resets #skip to 0 and triggers reloadMainTable", () => {
+  const env = loadMainScript({ total: 40, skip: 20 });
+  const adminSelect = createElement({
+    tagName: "select",
+    id: "admin-filter-banned",
+    value: "true",
+    dataset: { action: "reset-table-nav" },
+  });
+
+  assert.equal(env.skipInput.value, "20");
+  assert.equal(env.htmxTriggers.length, 0);
+
+  for (const fn of env.listeners.document.change) {
+    fn({ target: adminSelect, currentTarget: env.doc, preventDefault() {} });
+  }
+
+  assert.equal(env.skipInput.value, 0);
+  assert.equal(env.footNav.prev.disabled, true);
+  assert.equal(env.footNav.next.disabled, false);
+  assert.equal(
+    env.htmxTriggers.filter((t) => t.target === "body" && t.eventName === "reloadMainTable").length,
+    1
+  );
+});
+
+test("clearSearchInput clears input value, resets htmx-internal-data.lastValue, resets nav, and triggers reloadMainTable", () => {
+  const env = loadMainScript({ total: 30, skip: 10 });
+  const searchBox = createElement({ tagName: "input", id: "admin-search", value: "example" });
+  searchBox["htmx-internal-data"] = { lastValue: "example" };
+  const clearBtn = createElement({ tagName: "button", dataset: { action: "clear-search" } });
+  createElement({ tagName: "div", classes: ["search-input-wrapper"], children: [searchBox, clearBtn] });
+
+  let prevented = false;
+  for (const fn of env.listeners.document.click) {
+    fn({
+      target: clearBtn,
+      currentTarget: env.doc,
+      preventDefault() {
+        prevented = true;
+      },
+      stopPropagation() {},
+    });
+  }
+
+  assert.equal(prevented, true);
+  assert.equal(searchBox.value, "");
+  assert.equal(searchBox["htmx-internal-data"].lastValue, "");
+  assert.equal(searchBox.focused, true);
+  assert.equal(env.skipInput.value, 0);
+  assert.equal(
+    env.htmxTriggers.some((t) => t.target === "body" && t.eventName === "reloadMainTable"),
+    true
+  );
+});
+
+test("mobile sort and mobile select-all checkbox stay synced with #sort/#order and #select-all-links-checkbox", () => {
+  const env = loadMainScript({
+    total: 5,
+    skip: 10,
+    visibleLinkIds: ["m-1", "m-2", "m-3"],
+  });
+
+  const dispatchClick = (target) => {
+    const evt = { target, currentTarget: env.doc, preventDefault() {}, stopPropagation() {} };
+    for (const fn of env.listeners.document.click) fn(evt);
+  };
+  const dispatchChange = (target) => {
+    const evt = { target, currentTarget: env.doc, preventDefault() {} };
+    for (const fn of env.listeners.document.change) fn(evt);
+  };
+
+  // Changing mobile sort select updates #sort, #order, desktop th[aria-sort], resets #skip, and reloads
+  env.mobileSortSelect.value = "views:desc";
+  env.mobileSortSelect.selectedIndex = 2;
+  dispatchChange(env.mobileSortSelect);
+  assert.equal(env.sortInput.value, "views");
+  assert.equal(env.orderInput.value, "desc");
+  assert.equal(env.thViews.getAttribute("aria-sort"), "descending");
+  assert.equal(env.thCreated.hasAttribute("aria-sort"), false);
+  assert.equal(env.skipInput.value, 0);
+  assert.equal(env.htmxTriggers.some((t) => t.eventName === "reloadMainTable"), true);
+
+  // Clicking desktop sort button syncs mobileSortSelect.value back
+  dispatchClick(env.sortUrlBtn);
+  assert.equal(env.sortInput.value, "target");
+  assert.equal(env.orderInput.value, "asc");
+  assert.equal(env.mobileSortSelect.value, "target:asc");
+
+  // Single link selection makes BOTH desktop and mobile select-all checkboxes indeterminate
+  const [cb1, cb2, cb3] = env.getLinkCheckboxes();
+  cb1.checked = true;
+  dispatchChange(cb1);
+  assert.equal(env.selectAllCheckbox.disabled, false);
+  assert.equal(env.mobileSelectAllCheckbox.disabled, false);
+  assert.equal(env.selectAllCheckbox.indeterminate, true);
+  assert.equal(env.mobileSelectAllCheckbox.indeterminate, true);
+  assert.equal(env.mobileSelectAllCheckbox.checked, false);
+
+  // Checking mobile select-all checks all visible links and syncs desktop select-all
+  env.mobileSelectAllCheckbox.checked = true;
+  dispatchChange(env.mobileSelectAllCheckbox);
+  assert.equal(cb1.checked, true);
+  assert.equal(cb2.checked, true);
+  assert.equal(cb3.checked, true);
+  assert.equal(env.selectAllCheckbox.checked, true);
+  assert.equal(env.selectAllCheckbox.indeterminate, false);
+  assert.equal(env.mobileSelectAllCheckbox.checked, true);
+  assert.equal(env.mobileSelectAllCheckbox.indeterminate, false);
+
+  // Unchecking desktop select-all unchecks mobile select-all too
+  env.selectAllCheckbox.checked = false;
+  dispatchChange(env.selectAllCheckbox);
+  assert.equal(env.mobileSelectAllCheckbox.checked, false);
+  assert.equal(env.mobileSelectAllCheckbox.indeterminate, false);
+  assert.equal(cb1.checked, false);
+});
+
+test("setLinksLimit skips redundant reloadMainTable when clicking an already-active limit button", () => {
+  const env = loadMainScript({ total: 23, skip: 10 });
+
+  let stopped = false;
+  const dispatchClick = (target) => {
+    stopped = false;
+    const evt = {
+      target,
+      currentTarget: env.doc,
+      preventDefault() {},
+      stopPropagation() {
+        stopped = true;
+      },
+    };
+    for (const fn of env.listeners.document.click) fn(evt);
+  };
+
+  // Click already-active "10" button -> delegated handler returns early, no reloadMainTable
+  dispatchClick(env.footNav.btn10);
+  assert.equal(stopped, true);
+  assert.equal(env.htmxTriggers.length, 0);
+  assert.equal(env.skipInput.value, "10");
+
+  // Direct call to setLinksLimit with current limit also skips reloadMainTable
+  env.context.setLinksLimit({ currentTarget: env.footNav.btn10, target: env.footNav.btn10 });
+  assert.equal(env.htmxTriggers.length, 0);
+
+  // Click "20" -> triggers reloadMainTable once
+  dispatchClick(env.footNav.btn20);
+  assert.equal(env.limitInput.value, "20");
+  assert.equal(env.htmxTriggers.filter((t) => t.eventName === "reloadMainTable").length, 1);
+
+  // Clicking "20" again does not trigger a second reloadMainTable
+  dispatchClick(env.footNav.btn20);
+  assert.equal(env.htmxTriggers.filter((t) => t.eventName === "reloadMainTable").length, 1);
+});
+
+test("handleQRCode guards against dialog close/mode change during lazy load and renders accessible error fallback Close button", async () => {
+  // 1. Abort guard when dialog closes before loadQRCodeLib resolves
+  const envClose = loadMainScript();
+  let qrCtorCount = 0;
+  function FakeQRCode() {
+    qrCtorCount += 1;
+  }
+  FakeQRCode.CorrectLevel = { H: 2 };
+
+  const qrTrigger = createElement({
+    tagName: "button",
+    dataset: { action: "open-qrcode", dialog: "link-dialog", url: "http://localhost:3000/abc" },
+  });
+
+  const pendingClose = envClose.context.handleQRCode(qrTrigger, "link-dialog");
+  assert.equal(envClose.linkDialog.open, true);
+  assert.equal(envClose.linkDialog.classList.contains("qrcode"), true);
+  assert.equal(envClose.linkDialog.classList.contains("is-loading"), true);
+  assert.equal(envClose.appendedScripts.length, 1);
+
+  // Close the dialog before script finishes loading
+  envClose.linkDialog.close();
+  for (const fn of envClose.listeners.document.close || []) {
+    fn({ target: envClose.linkDialog });
+  }
+  envClose.context.QRCode = FakeQRCode;
+  envClose.appendedScripts[0].onload();
+  await pendingClose;
+
+  assert.equal(qrCtorCount, 0);
+  assert.equal(envClose.linkDialog.open, false);
+  assert.equal(envClose.linkDialogContentWrapper.children.length, 0);
+
+  // 2. Abort guard when dialog mode changes before loadQRCodeLib resolves
+  const envMode = loadMainScript();
+  let modeQrCount = 0;
+  function FakeQRCode2() {
+    modeQrCount += 1;
+  }
+  FakeQRCode2.CorrectLevel = { H: 2 };
+
+  const pendingMode = envMode.context.handleQRCode(qrTrigger, "link-dialog");
+  assert.equal(envMode.appendedScripts.length, 1);
+
+  // Simulate another dialog mode replacing content before QR script resolves
+  envMode.linkDialog.classList.remove("qrcode");
+  const otherContent = createElement({ tagName: "div", textContent: "Delete confirmation" });
+  envMode.linkDialogContentWrapper.replaceChildren(otherContent);
+  envMode.context.QRCode = FakeQRCode2;
+  envMode.appendedScripts[0].onload();
+  await pendingMode;
+
+  assert.equal(modeQrCount, 0);
+  assert.equal(envMode.linkDialogContentWrapper.textContent, "Delete confirmation");
+
+  // 3. Error fallback renders role="alert" error and focused Close button (data-action="close-dialog")
+  const envErr = loadMainScript();
+  const pendingErr = envErr.context.handleQRCode(qrTrigger, "link-dialog");
+  assert.equal(envErr.appendedScripts.length, 1);
+  envErr.appendedScripts[0].onerror();
+  await pendingErr;
+
+  assert.equal(envErr.linkDialog.classList.contains("is-loading"), false);
+  const errAlert = envErr.linkDialogContentWrapper.querySelector("p.error");
+  assert.ok(errAlert, "Expected error paragraph in QR error fallback");
+  assert.equal(errAlert.getAttribute("role"), "alert");
+  assert.match(errAlert.textContent, /Could not load QR code generator\./);
+  const closeBtn = envErr.linkDialogContentWrapper.querySelector("button");
+  assert.ok(closeBtn, "Expected Close button in QR error fallback");
+  assert.equal(closeBtn.dataset.action, "close-dialog");
+  assert.equal(closeBtn.textContent, "Close");
+  assert.equal(closeBtn.focused, true);
+
+  // Clicking the fallback Close button closes the dialog via delegated handler
+  for (const fn of envErr.listeners.document.click) {
+    fn({ target: closeBtn, currentTarget: envErr.doc, preventDefault() {}, stopPropagation() {} });
+  }
+  assert.equal(envErr.linkDialog.open, false);
 });
