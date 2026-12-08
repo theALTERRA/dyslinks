@@ -32,6 +32,7 @@
               hx-get="/confirm-domain-delete"
               hx-target="#domain-dialog .content-wrapper"
               hx-indicator="#domain-dialog"
+              hx-sync="#domain-dialog:replace"
               hx-vals='{"id":"{{id}}"}'
             >
               {{> icons/trash}}

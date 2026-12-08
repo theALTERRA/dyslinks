@@ -5,6 +5,7 @@ const helpers = require("../handlers/helpers.handler");
 const asyncHandler = require("../utils/asyncHandler");
 const locals = require("../handlers/locals.handler");
 const auth = require("../handlers/auth.handler");
+const utils = require("../utils");
 const env = require("../env");
 
 const router = Router();
@@ -78,7 +79,7 @@ router.post(
   locals.viewTemplate("partials/settings/apikey"),
   asyncHandler(auth.jwt),
   (req, res, next) => {
-    res.locals.user = req.user;
+    res.locals.user = utils.sanitize.user_view(req.user);
     next();
   },
   helpers.rateLimit({ window: 60, limit: 10 }),
@@ -108,6 +109,22 @@ router.post(
   asyncHandler(helpers.verify),
   helpers.rateLimit({ window: 60, limit: 5 }),
   asyncHandler(auth.newPassword)
+);
+
+router.post(
+  "/verify",
+  helpers.rateLimit({ window: 60, limit: 10 }),
+  validators.verifyAccount,
+  asyncHandler(helpers.verify),
+  asyncHandler(auth.verifyConfirm)
+);
+
+router.post(
+  "/verify-email",
+  helpers.rateLimit({ window: 60, limit: 10 }),
+  validators.verifyChangeEmail,
+  asyncHandler(helpers.verify),
+  asyncHandler(auth.changeEmailConfirm)
 );
 
 module.exports = router;

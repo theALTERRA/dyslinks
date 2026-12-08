@@ -3,7 +3,18 @@
 
 // add text/html accept header to receive html instead of json for the requests
 document.body.addEventListener("htmx:configRequest", function (evt) {
-  evt.detail.headers["Accept"] = "text/html,*/*";
+  if (evt.detail && evt.detail.headers) {
+    evt.detail.headers["Accept"] = "text/html,*/*";
+  }
+  const triggerEvt = evt.detail && evt.detail.triggeringEvent;
+  const triggerTarget = triggerEvt && triggerEvt.target;
+  if (triggerTarget && triggerTarget.dataset && triggerTarget.dataset.action === "search-input") {
+    resetTableNav();
+    clearLinkSelection();
+    if (evt.detail.parameters) {
+      evt.detail.parameters.skip = "0";
+    }
+  }
 });
 
 // screen-reader polite live announcer & top-layer popover toast notification
@@ -121,7 +132,23 @@ function announce(message) {
 
 // redirect to homepage (restricted to safe relative same-origin paths)
 function isSafeRedirectPath(destination) {
-  return typeof destination === "string" && destination.startsWith("/") && !destination.startsWith("//");
+  if (typeof destination !== "string" || !destination.startsWith("/") || /^\/[\\/]/.test(destination)) {
+    return false;
+  }
+  if (
+    typeof URL === "function" &&
+    typeof window !== "undefined" &&
+    window.location &&
+    typeof window.location.origin === "string" &&
+    window.location.origin !== "null"
+  ) {
+    try {
+      return new URL(destination, window.location.origin).origin === window.location.origin;
+    } catch (_) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function schedulePageRedirect(destination, delay) {
@@ -434,14 +461,22 @@ async function handleQRCode(element, id) {
   dialog.setAttribute("aria-labelledby", "dialog-title");
   dialog.removeAttribute("aria-label");
 
-  new QRCode(qrFrame, {
-    text: targetUrl,
-    width: 192,
-    height: 192,
-    colorDark: "#09090b",
-    colorLight: "#ffffff",
-    correctLevel: QRCode.CorrectLevel.H
-  });
+  try {
+    new QRCode(qrFrame, {
+      text: targetUrl,
+      width: 192,
+      height: 192,
+      colorDark: "#09090b",
+      colorLight: "#ffffff",
+      correctLevel: QRCode.CorrectLevel.H
+    });
+  } catch (_) {
+    const qrErr = document.createElement("p");
+    qrErr.className = "error";
+    qrErr.setAttribute("role", "alert");
+    qrErr.textContent = "Could not generate QR code for this link.";
+    qrFrame.replaceChildren(qrErr);
+  }
 
   if (typeof closeBtn.focus === "function") {
     closeBtn.focus();
@@ -502,8 +537,50 @@ async function handleShortURLCopyLink(element) {
 }
 
 // native <dialog> management
+function bumpDialogSeq(dialog) {
+  if (!dialog) return "";
+  if (!dialog.dataset) dialog.dataset = {};
+  const nextSeq = String((parseInt(dialog.dataset.dialogSeq || "0", 10) || 0) + 1);
+  dialog.dataset.dialogSeq = nextSeq;
+  return nextSeq;
+}
+
+function clearDialogContent(dialog) {
+  const wrapper = dialog && dialog.querySelector ? dialog.querySelector(".content-wrapper") : null;
+  if (!wrapper) return;
+  if (typeof wrapper.replaceChildren === "function") {
+    wrapper.replaceChildren();
+  } else {
+    wrapper.textContent = "";
+  }
+}
+
+function isDialogOpen(dialog) {
+  return Boolean(dialog && (dialog.open || (dialog.classList && dialog.classList.contains("open"))));
+}
+
+function abortPendingDialogRequest(dialog) {
+  if (!dialog) return;
+  if (dialog.dataset && dialog.dataset.htmxPending === "1") {
+    const abortTarget = dialog.__dyslinksPendingElt
+      || (dialog.querySelector ? dialog.querySelector(".content-wrapper") : null);
+    if (abortTarget && typeof htmx !== "undefined" && htmx.trigger) {
+      htmx.trigger(abortTarget, "htmx:abort");
+    } else if (dialog.__dyslinksPendingXhr && typeof dialog.__dyslinksPendingXhr.abort === "function") {
+      dialog.__dyslinksPendingXhr.abort();
+    }
+  }
+  dialog.__dyslinksPendingElt = null;
+  dialog.__dyslinksPendingXhr = null;
+}
+
 function cleanupDialog(dialog) {
   if (!dialog) return;
+  abortPendingDialogRequest(dialog);
+  bumpDialogSeq(dialog);
+  if (dialog.dataset) {
+    delete dialog.dataset.htmxPending;
+  }
   Array.from(dialog.classList).forEach(function (cls) {
     if (cls !== "dialog") dialog.classList.remove(cls);
   });
@@ -512,14 +589,7 @@ function cleanupDialog(dialog) {
     dialog.removeAttribute("aria-labelledby");
     dialog.removeAttribute("aria-label");
   }
-  const wrapper = dialog.querySelector ? dialog.querySelector(".content-wrapper") : null;
-  if (wrapper) {
-    if (typeof wrapper.replaceChildren === "function") {
-      wrapper.replaceChildren();
-    } else {
-      wrapper.textContent = "";
-    }
-  }
+  clearDialogContent(dialog);
 }
 
 let hideActiveTooltip = function () {};
@@ -528,6 +598,9 @@ function openDialog(id, name) {
   const dialog = document.getElementById(id);
   if (!dialog) return;
   hideActiveTooltip();
+  abortPendingDialogRequest(dialog);
+  clearDialogContent(dialog);
+  bumpDialogSeq(dialog);
   if (name) {
     dialog.classList.add(name);
   }
@@ -550,6 +623,39 @@ function closeDialog(targetDialog) {
     dialog.close();
   } else {
     cleanupDialog(dialog);
+  }
+}
+
+function renderDialogError(dialog, message) {
+  if (!dialog || !isDialogOpen(dialog)) return;
+  const wrapper = dialog.querySelector ? dialog.querySelector(".content-wrapper") : null;
+  if (!wrapper || typeof document.createElement !== "function") return;
+  const content = document.createElement("div");
+  content.className = "content";
+  const heading = document.createElement("h1");
+  heading.id = "dialog-title";
+  heading.className = "visually-hidden";
+  heading.textContent = "Notice";
+  const alertP = document.createElement("p");
+  alertP.className = "error";
+  alertP.setAttribute("role", "alert");
+  alertP.textContent = message;
+  const buttons = document.createElement("div");
+  buttons.className = "buttons";
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.dataset.action = "close-dialog";
+  closeBtn.setAttribute("autofocus", "");
+  closeBtn.textContent = "Close";
+  buttons.append(closeBtn);
+  content.append(heading, alertP, buttons);
+  wrapper.replaceChildren(content);
+  if (dialog.setAttribute) {
+    dialog.setAttribute("aria-labelledby", "dialog-title");
+    dialog.removeAttribute("aria-label");
+  }
+  if (typeof closeBtn.focus === "function") {
+    closeBtn.focus();
   }
 }
 
@@ -945,12 +1051,7 @@ function setTab(event, targetId) {
   if (target.setAttribute) target.setAttribute("aria-selected", "true");
 }
 
-// search change & clear (visibility of clear button is handled in CSS via :has(input:placeholder-shown))
-function onSearchChange() {
-  resetTableNav();
-  clearLinkSelection();
-}
-
+// search clear (visibility of clear button is handled in CSS via :has(input:placeholder-shown))
 function clearSearchInput(event) {
   event.preventDefault();
   const button = event.target && event.target.closest ? event.target.closest("button") : null;
@@ -1258,6 +1359,17 @@ document.body.addEventListener("htmx:afterOnLoad", function (evt) {
 
 document.body.addEventListener("htmx:beforeRequest", function (evt) {
   const target = evt.target;
+  const swapTarget = evt.detail && evt.detail.target ? evt.detail.target : null;
+  const targetDialog = swapTarget && swapTarget.closest ? swapTarget.closest("dialog.dialog, .dialog") : null;
+  if (targetDialog && evt.detail && evt.detail.xhr) {
+    if (!targetDialog.dataset) targetDialog.dataset = {};
+    evt.detail.xhr.__dyslinksDialog = targetDialog;
+    evt.detail.xhr.__dyslinksDialogSeq = targetDialog.dataset.dialogSeq || "";
+    targetDialog.__dyslinksPendingElt = evt.detail.elt || target || swapTarget;
+    targetDialog.__dyslinksPendingXhr = evt.detail.xhr;
+    targetDialog.dataset.htmxPending = "1";
+  }
+
   if (!target || !target.matches) return;
 
   if (target.matches("[data-prevent-active-request].active")) {
@@ -1280,12 +1392,75 @@ document.body.addEventListener("htmx:beforeRequest", function (evt) {
   }
 });
 
+document.body.addEventListener("htmx:beforeSwap", function (evt) {
+  const swapTarget = (evt.detail && evt.detail.target) || evt.target;
+  const targetDialog = swapTarget && swapTarget.closest ? swapTarget.closest("dialog.dialog, .dialog") : null;
+  if (!targetDialog) return;
+  const xhr = evt.detail && evt.detail.xhr;
+  const currentSeq = targetDialog.dataset ? (targetDialog.dataset.dialogSeq || "") : "";
+  if (!isDialogOpen(targetDialog) || (xhr && xhr.__dyslinksDialogSeq !== undefined && xhr.__dyslinksDialogSeq !== currentSeq)) {
+    if (evt.detail) {
+      evt.detail.shouldSwap = false;
+    }
+  }
+});
+
 document.body.addEventListener("htmx:afterRequest", function (evt) {
+  const xhr = evt.detail && evt.detail.xhr;
+  if (xhr && xhr.__dyslinksDialog && xhr.__dyslinksDialog.dataset) {
+    const currentSeq = xhr.__dyslinksDialog.dataset.dialogSeq || "";
+    if (xhr.__dyslinksDialogSeq === currentSeq) {
+      delete xhr.__dyslinksDialog.dataset.htmxPending;
+      if (xhr.__dyslinksDialog.__dyslinksPendingXhr === xhr) {
+        xhr.__dyslinksDialog.__dyslinksPendingElt = null;
+        xhr.__dyslinksDialog.__dyslinksPendingXhr = null;
+      }
+    }
+  }
   const target = evt.target;
   if (target && target.matches && target.matches("[data-hide-on-success]") && evt.detail && evt.detail.successful) {
     target.classList.add("hidden");
   }
 });
+
+function handleHtmxRequestError(evt) {
+  const detail = evt && evt.detail ? evt.detail : {};
+  const elt = detail.elt || evt.target;
+  const swapTarget = detail.target || evt.target;
+  const xhr = detail.xhr;
+
+  const targetDialog = swapTarget && swapTarget.closest ? swapTarget.closest("dialog.dialog, .dialog") : null;
+  if (targetDialog) {
+    const currentSeq = targetDialog.dataset ? (targetDialog.dataset.dialogSeq || "") : "";
+    const seqMatches = !xhr || xhr.__dyslinksDialogSeq === undefined || xhr.__dyslinksDialogSeq === currentSeq;
+    if (isDialogOpen(targetDialog) && seqMatches) {
+      renderDialogError(targetDialog, "An error occurred. Please try again.");
+    }
+    return;
+  }
+
+  if (
+    (elt && elt.matches && elt.matches("[data-action='toggle-edit-row']")) ||
+    (swapTarget && swapTarget.matches && swapTarget.matches("tr.edit"))
+  ) {
+    const prevBtnRow = elt && elt.closest ? elt.closest("tr") : null;
+    const editRow = swapTarget && swapTarget.matches && swapTarget.matches("tr.edit")
+      ? swapTarget
+      : (prevBtnRow ? prevBtnRow.nextElementSibling : null);
+    if (editRow && editRow.classList) {
+      editRow.classList.remove("show");
+    }
+    if (elt && elt.setAttribute) {
+      elt.setAttribute("aria-expanded", "false");
+    } else {
+      syncEditRowExpanded(document);
+    }
+    showToast("Could not load edit form. Please try again.");
+  }
+}
+
+document.body.addEventListener("htmx:responseError", handleHtmxRequestError);
+document.body.addEventListener("htmx:sendError", handleHtmxRequestError);
 
 // Delegated event handlers (strict CSP — no inline onclick/onchange/hx-on)
 function syncSortHeaders(sortKey, order, triggerButton) {
@@ -1436,13 +1611,6 @@ document.addEventListener("click", function (event) {
   }
 });
 
-document.addEventListener("input", function (event) {
-  const el = event.target;
-  if (el && el.dataset && el.dataset.action === "search-input") {
-    onSearchChange(event);
-  }
-});
-
 document.addEventListener("change", function (event) {
   const el = event.target;
   if (!el || !el.dataset) return;
@@ -1478,94 +1646,3 @@ function canSendVerificationEmail() {
   const canSend = !verified.checked && !banned.checked;
   checkbox.classList.toggle("hidden", !canSend);
 }
-
-// htmx prefetch extension
-// https://github.com/bigskysoftware/htmx-extensions/blob/main/src/preload/README.md
-htmx.defineExtension("preload", {
-  onEvent: function (name, event) {
-    if (name !== "htmx:afterProcessNode") {
-      return;
-    }
-    const attr = function (node, property) {
-      if (node == undefined) { return undefined; }
-      return node.getAttribute(property) || node.getAttribute("data-" + property) || attr(node.parentElement, property);
-    };
-    const load = function (node) {
-      const done = function (html) {
-        if (!node.preloadAlways) {
-          node.preloadState = "DONE";
-        }
-        if (attr(node, "preload-images") == "true") {
-          document.createElement("div").innerHTML = html;
-        }
-      };
-
-      return function () {
-        if (node.preloadState !== "READY") {
-          return;
-        }
-        const hxGet = node.getAttribute("hx-get") || node.getAttribute("data-hx-get");
-        if (hxGet) {
-          htmx.ajax("GET", hxGet, {
-            source: node,
-            handler: function (elt, info) {
-              done(info.xhr.responseText);
-            }
-          });
-          return;
-        }
-        if (node.getAttribute("href")) {
-          const r = new XMLHttpRequest();
-          r.open("GET", node.getAttribute("href"));
-          r.onload = function () { done(r.responseText); };
-          r.send();
-        }
-      };
-    };
-    const init = function (node) {
-      if (node.getAttribute("href") + node.getAttribute("hx-get") + node.getAttribute("data-hx-get") == "") {
-        return;
-      }
-      if (node.preloadState !== undefined) {
-        return;
-      }
-      let on = attr(node, "preload") || "mousedown";
-      const always = on.indexOf("always") !== -1;
-      if (always) {
-        on = on.replace("always", "").trim();
-      }
-      node.addEventListener(on, function () {
-        if (node.preloadState === "PAUSE") {
-          node.preloadState = "READY";
-          if (on === "mouseover") {
-            window.setTimeout(load(node), 100);
-          } else {
-            load(node)();
-          }
-        }
-      });
-      switch (on) {
-        case "mouseover":
-          node.addEventListener("touchstart", load(node), { passive: true });
-          node.addEventListener("mouseout", function (evt) {
-            if ((evt.target === node) && (node.preloadState === "READY")) {
-              node.preloadState = "PAUSE";
-            }
-          });
-          break;
-
-        case "mousedown":
-          node.addEventListener("touchstart", load(node), { passive: true });
-          break;
-      }
-      node.preloadState = "PAUSE";
-      node.preloadAlways = always;
-      htmx.trigger(node, "preload:init");
-    };
-    const parent = event.target || event.detail.elt;
-    parent.querySelectorAll("[preload]").forEach(function (node) {
-      init(node);
-      node.querySelectorAll("a,[hx-get],[data-hx-get]").forEach(init);
-    });
-  }
-});

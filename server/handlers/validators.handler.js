@@ -11,6 +11,7 @@ const utils = require("../utils");
 const env = require("../env");
 
 const dnsLookup = promisify(dns.lookup);
+const DUMMY_SIGNUP_BCRYPT_HASH = bcrypt.hashSync("dyslinks-signup-timing-dummy", 12);
 
 const checkUser = (value, { req }) => !!req.user;
 const sanitizeCheckbox = value => {
@@ -18,6 +19,29 @@ const sanitizeCheckbox = value => {
   if (value === false || value === "false" || value === "0" || value === "") return false;
   return value;
 };
+
+function stripPortFromHost(host) {
+  return String(host || "").replace(/^(\[[^\]]+\]|[^:]+)(?::\d+)?$/, "$1");
+}
+
+function isDefaultDomainAddress(address) {
+  const normalizedDefault = utils.normalizeHostname(env.DEFAULT_DOMAIN);
+  return address === normalizedDefault || address === stripPortFromHost(normalizedDefault);
+}
+
+function isValidDomainInput(value) {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.startsWith("//")) return false;
+  const withProto = utils.addProtocol(trimmed);
+  const parsed = URL.parse(withProto);
+  if (!parsed) return false;
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  if (parsed.username || parsed.password) return false;
+  if (!utils.urlRegex.test(withProto)) return false;
+  const normalized = utils.normalizeHostname(parsed.hostname);
+  return normalized.length >= 3 && normalized.length <= 64;
+}
 
 const createLink = [
   (req, res, next) => {
@@ -227,17 +251,17 @@ const addDomain = [
     .isLength({ min: 3, max: 64 })
     .withMessage("Domain length must be between 3 and 64.")
     .bail()
-    .customSanitizer(utils.addProtocol)
-    .custom(value => utils.urlRegex.test(value))
+    .custom(isValidDomainInput)
+    .withMessage("Domain is not valid.")
     .bail()
     .customSanitizer(value => {
-      const parsed = URL.parse(value);
-      return utils.normalizeHostname(parsed?.hostname || parsed?.href || value);
+      const parsed = URL.parse(utils.addProtocol(value));
+      return utils.normalizeHostname(parsed.hostname);
     })
     .custom(value => !utils.isPrivateHostname(value))
     .withMessage("Domain is not valid.")
     .bail()
-    .custom(value => value !== utils.normalizeHostname(env.DEFAULT_DOMAIN))
+    .custom(value => !isDefaultDomainAddress(value))
     .withMessage("You can't use the default domain.")
     .bail()
     .custom(async value => {
@@ -268,14 +292,14 @@ const addDomainAdmin = [
     .isLength({ min: 3, max: 64 })
     .withMessage("Domain length must be between 3 and 64.")
     .bail()
-    .customSanitizer(utils.addProtocol)
-    .custom(value => utils.urlRegex.test(value))
+    .custom(isValidDomainInput)
+    .withMessage("Domain is not valid.")
     .bail()
     .customSanitizer(value => {
-      const parsed = URL.parse(value);
-      return utils.normalizeHostname(parsed?.hostname || parsed?.href || value);
+      const parsed = URL.parse(utils.addProtocol(value));
+      return utils.normalizeHostname(parsed.hostname);
     })
-    .custom(value => value !== utils.normalizeHostname(env.DEFAULT_DOMAIN))
+    .custom(value => !isDefaultDomainAddress(value))
     .withMessage("You can't add the default domain.")
     .bail()
     .custom(async value => {
@@ -308,7 +332,7 @@ const addDomainAdmin = [
 const toggleShareDomain = [
   param("id", "ID is invalid.")
     .exists({ values: "falsy" })
-    .isInt({ min: 1 })
+    .isInt({ min: 1, max: 2147483647 })
 ];
 
 const removeDomain = [
@@ -320,7 +344,7 @@ const removeDomain = [
 const removeDomainAdmin = [
   param("id", "ID is invalid.")
     .exists({ values: "falsy" })
-    .isInt({ min: 1 }),
+    .isInt({ min: 1, max: 2147483647 }),
   queryValidator("links")
     .optional({ values: "null" })
     .customSanitizer(sanitizeCheckbox)
@@ -448,7 +472,7 @@ const banLink = [
 const banUser = [
   param("id", "ID is invalid.")
     .exists({ values: "falsy" })
-    .isInt({ min: 1 }),
+    .isInt({ min: 1, max: 2147483647 }),
   body("links", '"links" should be a boolean.')
     .optional({ values: "null" })
     .customSanitizer(sanitizeCheckbox)
@@ -462,7 +486,7 @@ const banUser = [
 const banDomain = [
   param("id", "ID is invalid.")
     .exists({ values: "falsy" })
-    .isInt({ min: 1 }),
+    .isInt({ min: 1, max: 2147483647 }),
   body("links", '"links" should be a boolean.')
     .optional({ values: "null" })
     .customSanitizer(sanitizeCheckbox)
@@ -543,6 +567,7 @@ const signup = [
 const signupEmailTaken = [
   (req, res, next) => {
     req.existingUnverifiedUser = null;
+    req.suppressSignupEmail = false;
     next();
   },
   body("email", "Email is not valid.")
@@ -552,21 +577,26 @@ const signupEmailTaken = [
     .customSanitizer(value => value.toLowerCase())
     .custom(async (value, { req }) => {
       const user = await query.user.find({ email: value });
+      const candidatePassword = typeof req.body.password === "string" ? req.body.password : "";
 
-      if (!user) return;
+      if (!user) {
+        if (env.MAIL_ENABLED) {
+          await bcrypt.compare(candidatePassword, DUMMY_SIGNUP_BCRYPT_HASH);
+        }
+        return;
+      }
 
-      if (user.verified || user.banned || user.role === ROLES.ADMIN || !env.MAIL_ENABLED) {
+      if (!env.MAIL_ENABLED) {
         return Promise.reject();
       }
 
-      // Only allow resending verification if the caller knows the existing password
-      const passwordMatches = typeof req.body.password === "string" &&
-        await bcrypt.compare(req.body.password, user.password);
-      if (!passwordMatches) {
-        return Promise.reject();
+      const passwordMatches = await bcrypt.compare(candidatePassword, user.password);
+      if (!user.verified && !user.banned && user.role !== ROLES.ADMIN && passwordMatches) {
+        req.existingUnverifiedUser = user;
+        return;
       }
 
-      req.existingUnverifiedUser = user;
+      req.suppressSignupEmail = true;
     })
     .withMessage("You can't use this email address.")
 ];
@@ -689,15 +719,42 @@ const deleteUser = [
 const deleteUserByAdmin = [
   param("id", "ID is invalid.")
     .exists({ values: "falsy" })
-    .isInt({ min: 1 })
+    .isInt({ min: 1, max: 2147483647 })
+];
+
+const verifyAccount = [
+  body("verification_token", "Verification token is invalid.")
+    .exists({ values: "falsy" })
+    .isString()
+    .bail()
+    .trim()
+    .isLength({ min: 1, max: 128 })
+];
+
+const verifyChangeEmail = [
+  body("change_email_token", "Verification token is invalid.")
+    .exists({ values: "falsy" })
+    .isString()
+    .bail()
+    .trim()
+    .isLength({ min: 1, max: 128 })
 ];
 
 async function bannedDomain(domain) {
-  const isBanned = await query.domain.find({
-    address: domain,
-    banned: true
-  });
+  const normalized = stripPortFromHost(utils.normalizeHostname(domain));
+  if (!normalized) return;
 
+  const parts = normalized.split(".").filter(Boolean);
+  const candidates = [];
+  if (parts.length < 2) {
+    candidates.push(normalized);
+  } else {
+    for (let i = parts.length - 2; i >= 0; i--) {
+      candidates.push(parts.slice(i).join("."));
+    }
+  }
+
+  const isBanned = await query.domain.findBanned(candidates);
   if (isBanned) {
     throw new utils.CustomError("Domain is banned.", 400);
   }
@@ -791,4 +848,6 @@ module.exports = {
   signup,
   signupEmailTaken,
   toggleShareDomain,
+  verifyAccount,
+  verifyChangeEmail,
 }

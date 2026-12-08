@@ -56,6 +56,7 @@
         hx-get="/confirm-link-ban"
         hx-target="#admin-table-dialog .content-wrapper"
         hx-indicator="#admin-table-dialog"
+        hx-sync="#admin-table-dialog:replace"
         hx-vals='{"id":"{{id}}"}'
       >
         {{> icons/stop}}
@@ -70,6 +71,7 @@
       hx-get="/confirm-link-delete"
       hx-target="#admin-table-dialog .content-wrapper"
       hx-indicator="#admin-table-dialog"
+      hx-sync="#admin-table-dialog:replace"
       hx-vals='{"id":"{{id}}"}'
     >
       {{> icons/trash}}

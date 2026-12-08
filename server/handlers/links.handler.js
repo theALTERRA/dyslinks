@@ -11,6 +11,8 @@ const map = require("../utils/map.json");
 const transporter = require("../mail");
 const query = require("../queries");
 const queue = require("../queues");
+const redis = require("../redis");
+const knex = require("../knex");
 const utils = require("../utils");
 const env = require("../env");
 
@@ -245,7 +247,7 @@ async function editLink(req, res, { template, sanitizeHtml }) {
       } else if (
         name === "expire_in" &&
         link.expire_in &&
-        ((!req.isHTML && value === null) ||
+        ((!req.isHTML && (value === null || value === "")) ||
           differenceInSeconds(utils.parseDatetime(link.expire_in), new Date()) >= 60)
       ) {
         req.body.expire_in = null;
@@ -443,6 +445,44 @@ async function report(req, res) {
     .send({ message: "Thanks for the report, we'll take actions shortly." });
 };
 
+async function upsertBannedRow(trx, tableName, address, payload, now) {
+  const normalizedAddress = String(address || "").toLowerCase();
+  const selectQuery = trx(tableName).where("address", normalizedAddress);
+  if (!knex.isSQLite) {
+    selectQuery.forUpdate();
+  }
+  const existing = await selectQuery.first();
+  if (existing) {
+    await trx(tableName)
+      .where("id", existing.id)
+      .update({ ...payload, updated_at: now });
+    return existing.id;
+  }
+
+  try {
+    const insertedId = await trx.transaction(async (subTrx) => {
+      const [inserted] = await subTrx(tableName).insert({
+        address: normalizedAddress,
+        ...payload,
+      }, "*");
+      return typeof inserted === "number" ? inserted : inserted?.id;
+    });
+    if (insertedId) return insertedId;
+    const row = await trx(tableName).select("id").where("address", normalizedAddress).first();
+    return row?.id;
+  } catch (err) {
+    if (!utils.isUniqueConstraintError(err)) {
+      throw err;
+    }
+    const raced = await trx(tableName).select("id").where("address", normalizedAddress).first();
+    if (!raced) throw err;
+    await trx(tableName)
+      .where("id", raced.id)
+      .update({ ...payload, updated_at: now });
+    return raced.id;
+  }
+}
+
 async function ban(req, res) {
   const { id } = req.params;
   const body = req.body || {};
@@ -452,20 +492,19 @@ async function ban(req, res) {
     banned: true
   };
 
-  // 1. check if link exists
-  const link = await query.link.find({ uuid: id });
+  // 1. Pre-flight check & DNS lookup before opening DB transaction
+  const preflightLink = await query.link.find({ uuid: id });
 
-  if (!link) {
+  if (!preflightLink) {
     throw new CustomError("No link has been found.", 400);
   }
 
-  if (link.banned) {
+  if (preflightLink.banned) {
     throw new CustomError("Link has been banned already.", 400);
   }
 
-  const domain = utils.normalizeHostname(URL.parse(link.target)?.hostname);
+  const domain = utils.normalizeHostname(URL.parse(preflightLink.target)?.hostname);
 
-  // Pre-flight lookups before starting DB write tasks
   let hostAddresses = [];
   if (body.host && domain) {
     const dnsRecords = await dnsLookup(domain, { all: true }).catch(() => {
@@ -474,48 +513,114 @@ async function ban(req, res) {
     hostAddresses = [...new Set((dnsRecords || []).map(r => r?.address).filter(Boolean))];
   }
 
-  let owner = null;
-  if ((body.user || body.userLinks) && link.user_id) {
-    owner = await query.user.find({ id: link.user_id });
-  }
-
-  let existingTargetDomain = null;
-  if (body.domain && domain) {
-    existingTargetDomain = await query.domain.find({ address: domain });
-  }
-
-  const tasks = [];
-
-  // 2. ban link
-  tasks.push(query.link.update({ uuid: id }, update));
-
-  // 3. ban target's domain
-  if (body.domain && domain) {
-    tasks.push(query.domain.add({ ...update, address: domain }));
-    if (existingTargetDomain) {
-      tasks.push(query.user.clearDefaultDomain(existingTargetDomain.id));
+  const { link, cacheKeys } = await knex.transaction(async (trx) => {
+    const now = utils.dateToUTC(new Date());
+    const linkQuery = trx("links")
+      .select("links.*", "domains.address as domain")
+      .leftJoin("domains", "links.domain_id", "domains.id")
+      .where("links.uuid", id);
+    if (!knex.isSQLite) {
+      linkQuery.forUpdate();
     }
-  }
+    const targetLink = await linkQuery.first();
 
-  // 4. ban all resolved target host IPs
-  for (const host of hostAddresses) {
-    tasks.push(query.host.add({ ...update, address: host }));
-  }
+    if (!targetLink) {
+      throw new CustomError("No link has been found.", 400);
+    }
 
-  // 5. ban link owner and/or owner's links (guard against banning self or admin accounts)
-  const canBanOwner = owner && owner.id !== req.user.id && !utils.isAdmin(owner);
-  if (body.user && canBanOwner) {
-    tasks.push(query.user.update({ id: owner.id }, { ...update, apikey: null }, { increments: ["token_version"] }));
-  }
+    if (targetLink.banned) {
+      throw new CustomError("Link has been banned already.", 400);
+    }
 
-  if (body.userLinks && canBanOwner) {
-    tasks.push(query.link.update({ user_id: owner.id }, update));
-  }
+    const keys = [];
+    if (env.REDIS_ENABLED && targetLink.address) {
+      keys.push(redis.key.link(targetLink.address, targetLink.domain_id));
+    }
 
-  // 7. wait for all tasks to finish
-  await Promise.all(tasks).catch((err) => {
+    // 2. Ban link
+    await trx("links")
+      .where("id", targetLink.id)
+      .update({ ...update, updated_at: now });
+
+    // 3. Ban target's domain
+    if (body.domain && domain) {
+      const targetDomainId = await upsertBannedRow(
+        trx,
+        "domains",
+        domain,
+        { ...update, shared: false },
+        now
+      );
+      if (env.REDIS_ENABLED) {
+        keys.push(redis.key.domain(domain));
+      }
+      if (targetDomainId) {
+        if (env.REDIS_ENABLED) {
+          const defaultUsers = await trx("users")
+            .select("id", "apikey")
+            .where("default_domain_id", targetDomainId);
+          for (const u of defaultUsers) {
+            if (u.id !== undefined && u.id !== null) keys.push(redis.key.userById(u.id));
+            if (u.apikey) keys.push(redis.key.userByApiKey(u.apikey));
+          }
+        }
+        await trx("users")
+          .where("default_domain_id", targetDomainId)
+          .update({ default_domain_id: null, updated_at: now });
+      }
+    }
+
+    // 4. Ban all resolved target host IPs
+    for (const host of hostAddresses) {
+      await upsertBannedRow(trx, "hosts", host, update, now);
+      if (env.REDIS_ENABLED) {
+        keys.push(redis.key.host(host));
+      }
+    }
+
+    // 5. Ban link owner and/or owner's links (guard against banning self or admin accounts)
+    if ((body.user || body.userLinks) && targetLink.user_id && targetLink.user_id !== req.user.id) {
+      const ownerQuery = trx("users").where("id", targetLink.user_id);
+      if (!knex.isSQLite) {
+        ownerQuery.forUpdate();
+      }
+      const owner = await ownerQuery.first();
+      if (owner && !utils.isAdmin(owner)) {
+        if (body.user) {
+          if (env.REDIS_ENABLED) {
+            keys.push(redis.key.userById(owner.id));
+            if (owner.apikey) keys.push(redis.key.userByApiKey(owner.apikey));
+          }
+          await trx("users")
+            .where("id", owner.id)
+            .increment("token_version", 1)
+            .update({ ...update, apikey: null, updated_at: now });
+        }
+        if (body.userLinks) {
+          if (env.REDIS_ENABLED) {
+            const ownerLinks = await trx("links")
+              .select("address", "domain_id")
+              .where("user_id", owner.id);
+            for (const l of ownerLinks) {
+              if (l.address) keys.push(redis.key.link(l.address, l.domain_id));
+            }
+          }
+          await trx("links")
+            .where("user_id", owner.id)
+            .update({ ...update, updated_at: now });
+        }
+      }
+    }
+
+    return { link: targetLink, cacheKeys: keys };
+  }).catch((err) => {
+    if (err instanceof CustomError) throw err;
     throw new CustomError("Couldn't ban entries.");
   });
+
+  if (env.REDIS_ENABLED && cacheKeys.length > 0) {
+    await redis.safeDelMany(cacheKeys);
+  }
 
   // 8. send response
   if (req.isHTML) {

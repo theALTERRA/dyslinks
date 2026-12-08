@@ -634,25 +634,36 @@ test("7. Trailing-dot FQDNs are rejected by banned-domain and DEFAULT_DOMAIN che
   const selfLocalRes = await jsonRequest("/api/links", {
     method: "POST",
     headers: { "x-api-key": adminApiKey },
-    body: { target: "https://localhost:3000./slug" },
+    body: { target: "https://localhost.:3000/slug" },
   });
   assert.equal(selfLocalRes.status, 400);
 
-  // Also verify trailing-dot DEFAULT_DOMAIN check on a public non-loopback DEFAULT_DOMAIN
+  // Also verify trailing-dot DEFAULT_DOMAIN check on a public non-loopback DEFAULT_DOMAIN (with and without :port)
   const publicSelfCheck = await runIsolatedNode(
     `
     const assert = require("node:assert/strict");
     const utils = require("./server/utils");
     const env = require("./server/env");
-    assert.equal(
-      utils.normalizeHostname(URL.parse("https://links.example.com./slug")?.host),
-      utils.normalizeHostname(env.DEFAULT_DOMAIN)
-    );
+    const validators = require("./server/handlers/validators.handler");
+    const helpers = require("./server/handlers/helpers.handler");
+
+    (async () => {
+      assert.equal(
+        utils.normalizeHostname(URL.parse("https://links.example.com.:8080/slug")?.host),
+        utils.normalizeHostname(env.DEFAULT_DOMAIN)
+      );
+      const req = { body: { target: "https://links.example.com.:8080/slug" }, user: { id: 1, admin: false }, headers: {}, isHTML: false };
+      const res = { locals: {} };
+      for (const mw of validators.createLink) {
+        await new Promise((resolve, reject) => mw(req, res, (err) => err ? reject(err) : resolve()));
+      }
+      assert.throws(() => helpers.verify(req, res, () => {}), /links\\.example\\.com:8080 URLs are not allowed/i);
+    })();
     `,
     {
       NODE_ENV: "production",
       JWT_SECRET: crypto.randomBytes(32).toString("hex"),
-      DEFAULT_DOMAIN: "links.example.com",
+      DEFAULT_DOMAIN: "links.example.com:8080",
       DB_CLIENT: "better-sqlite3",
       DB_FILENAME: path.join(tmpDir, "fqdn-check.sqlite"),
       REDIS_ENABLED: "false",
@@ -1470,6 +1481,13 @@ test("17. Auth hardening: verify rejects banned users, /logout never loops for b
   assert.equal(verifyRes.status, 200);
   const verifyCookies = verifyRes.headers["set-cookie"] || [];
   assert.equal(verifyCookies.some((c) => /^token=[^;]/.test(c)), false, "Banned user must not get session cookie");
+
+  const confirmVerifyRes = await jsonRequest("/api/auth/verify", {
+    method: "POST",
+    body: { verification_token: verifyToken },
+  });
+  assert.equal(confirmVerifyRes.status, 400);
+  assert.equal(confirmVerifyRes.headers.getSetCookie().some((c) => /^token=[^;]/.test(c)), false);
   const bannedVerifyRow = await knex("users").where({ email: "banned-verify@example.com" }).first();
   assert.equal(Boolean(bannedVerifyRow.verified), false);
   assert.equal(bannedVerifyRow.verification_token, verifyToken);
@@ -1617,8 +1635,9 @@ test("18. docs/api/generate.js smoke check: produces index.html, redoc.js, and v
     assert.match(indexHtml, /<script type="module" src="redoc\.js"><\/script>/);
     assert.equal(fs.existsSync(path.join(staticDir, "redoc.js")), true);
 
+    const pkg = require("../../package.json");
     const apiJson = JSON.parse(fs.readFileSync(path.join(staticDir, "api.json"), "utf8"));
-    assert.equal(apiJson.info.version, "2.1.0");
+    assert.equal(apiJson.info.version, pkg.version);
     assert.ok(apiJson.components?.schemas?.User?.properties?.has_apikey, "Expected User.properties.has_apikey");
     assert.equal("apikey" in (apiJson.components?.schemas?.User?.properties || {}), false, "User.properties.apikey must not exist");
   } finally {

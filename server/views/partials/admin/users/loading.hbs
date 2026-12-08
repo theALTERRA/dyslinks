@@ -1,5 +1,14 @@
 {{#unless users}}
-  {{#ifEquals users.length 0}}
+  {{#if error}}
+    <tr class="no-data">
+      <td colspan="7">
+        <div class="empty-state">
+          <p class="error" role="alert">{{error}}</p>
+        </div>
+      </td>
+    </tr>
+  {{else}}
+    {{#ifEquals users.length 0}}
     <tr class="no-data">
       <td colspan="7">
         <div class="empty-state">
@@ -20,5 +29,6 @@
         </span>
       </td>
     </tr>
-  {{/ifEquals}}
+    {{/ifEquals}}
+  {{/if}}
 {{/unless}}

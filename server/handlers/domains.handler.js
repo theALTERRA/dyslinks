@@ -103,7 +103,7 @@ async function remove(req, res) {
   }
 
   if (env.REDIS_ENABLED) {
-    redis.remove.domain(updatedDomain);
+    await redis.remove.domain(updatedDomain);
   }
 
   if (req.isHTML) {
@@ -188,14 +188,23 @@ async function removeAdmin(req, res) {
   });
 
   if (env.REDIS_ENABLED) {
-    redis.remove.domain(domain);
-    affectedLinks.forEach((link) => {
-      redis.remove.link(link);
-      if (!links) {
-        redis.remove.link({ address: link.address, domain_id: null });
+    const cacheKeys = [redis.key.domain(domain.address)];
+    for (const link of affectedLinks) {
+      if (link.address) {
+        cacheKeys.push(redis.key.link(link.address, link.domain_id));
+        if (!links) {
+          cacheKeys.push(redis.key.link(link.address, null));
+        }
       }
-    });
-    affectedUsers.forEach(redis.remove.user);
+      if (links && link.id !== undefined && link.id !== null) {
+        cacheKeys.push(redis.key.stats(link.id));
+      }
+    }
+    for (const u of affectedUsers) {
+      if (u.id !== undefined && u.id !== null) cacheKeys.push(redis.key.userById(u.id));
+      if (u.apikey) cacheKeys.push(redis.key.userByApiKey(u.apikey));
+    }
+    await redis.safeDelMany(cacheKeys);
   }
 
   if (req.isHTML) {
@@ -260,43 +269,87 @@ async function ban(req, res) {
     banned: true,
   };
 
-  // 1. check if domain exists
-  const domain = await query.domain.find({ id });
+  const { domain, cacheKeys } = await knex.transaction(async (trx) => {
+    const now = utils.dateToUTC(new Date());
+    const domainQuery = trx("domains").where({ id });
+    if (!knex.isSQLite) {
+      domainQuery.forUpdate();
+    }
+    const targetDomain = await domainQuery.first();
 
-  if (!domain) {
-    throw new CustomError("No domain has been found.", 400);
-  }
+    if (!targetDomain) {
+      throw new CustomError("No domain has been found.", 400);
+    }
 
-  if (domain.banned) {
-    throw new CustomError("Domain has been banned already.", 400);
-  }
+    if (targetDomain.banned) {
+      throw new CustomError("Domain has been banned already.", 400);
+    }
 
-  // Look up owner before starting writes
-  let owner = null;
-  if (body.user && domain.user_id && domain.user_id !== req.user.id) {
-    owner = await query.user.find({ id: domain.user_id });
-  }
+    const keys = [];
+    if (env.REDIS_ENABLED && targetDomain.address) {
+      keys.push(redis.key.domain(targetDomain.address));
+    }
 
-  const tasks = [];
+    await trx("domains")
+      .where("id", targetDomain.id)
+      .update({ ...update, shared: false, updated_at: now });
 
-  // 2. ban domain
-  tasks.push(query.domain.update({ id }, { ...update, shared: false }));
-  tasks.push(query.user.clearDefaultDomain(domain.id));
-  
-  // 3. ban user (guard against banning self or admin accounts)
-  if (owner && !utils.isAdmin(owner)) {
-    tasks.push(query.user.update({ id: owner.id }, { ...update, apikey: null }, { increments: ["token_version"] }));
-  }
-  
-  // 4. ban links
-  if (body.links) {
-    tasks.push(query.link.update({ domain_id: id }, update));
-  }
-  
-  // 5. wait for all tasks to finish
-  await Promise.all(tasks).catch((err) => {
+    if (env.REDIS_ENABLED) {
+      const defaultUsers = await trx("users")
+        .select("id", "apikey")
+        .where("default_domain_id", targetDomain.id);
+      for (const u of defaultUsers) {
+        if (u.id !== undefined && u.id !== null) keys.push(redis.key.userById(u.id));
+        if (u.apikey) keys.push(redis.key.userByApiKey(u.apikey));
+      }
+    }
+    await trx("users")
+      .where("default_domain_id", targetDomain.id)
+      .update({ default_domain_id: null, updated_at: now });
+
+    // Ban owner (guard against banning self or admin accounts)
+    if (body.user && targetDomain.user_id && targetDomain.user_id !== req.user.id) {
+      const ownerQuery = trx("users").where("id", targetDomain.user_id);
+      if (!knex.isSQLite) {
+        ownerQuery.forUpdate();
+      }
+      const owner = await ownerQuery.first();
+      if (owner && !utils.isAdmin(owner)) {
+        if (env.REDIS_ENABLED) {
+          keys.push(redis.key.userById(owner.id));
+          if (owner.apikey) keys.push(redis.key.userByApiKey(owner.apikey));
+        }
+        await trx("users")
+          .where("id", owner.id)
+          .increment("token_version", 1)
+          .update({ ...update, apikey: null, updated_at: now });
+      }
+    }
+
+    // Ban links on this domain
+    if (body.links) {
+      if (env.REDIS_ENABLED) {
+        const domainLinks = await trx("links")
+          .select("address", "domain_id")
+          .where("domain_id", targetDomain.id);
+        for (const l of domainLinks) {
+          if (l.address) keys.push(redis.key.link(l.address, l.domain_id));
+        }
+      }
+      await trx("links")
+        .where("domain_id", targetDomain.id)
+        .update({ ...update, updated_at: now });
+    }
+
+    return { domain: targetDomain, cacheKeys: keys };
+  }).catch((err) => {
+    if (err instanceof CustomError) throw err;
     throw new CustomError("Couldn't ban entries.");
   });
+
+  if (env.REDIS_ENABLED && cacheKeys.length > 0) {
+    await redis.safeDelMany(cacheKeys);
+  }
 
   // 6. send response
   if (req.isHTML) {

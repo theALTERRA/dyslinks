@@ -114,15 +114,14 @@ const isCustomProtocolsDisabled =
   ["", "none", "false"].includes(String(rawAllowedCustomProtocols).trim().toLowerCase());
 
 const cleanedEnv = cleanEnv(process.env, spec);
-const env = isCustomProtocolsDisabled
-  ? Object.freeze({
-      ...cleanedEnv,
-      isProd: cleanedEnv.isProd,
-      isDev: cleanedEnv.isDev,
-      isTest: cleanedEnv.isTest,
-      ALLOWED_CUSTOM_PROTOCOLS: "",
-    })
-  : cleanedEnv;
+const env = Object.freeze({
+  ...cleanedEnv,
+  // Treat any non-development, non-test NODE_ENV (e.g. "staging", "prod") as production
+  isProd: !cleanedEnv.isDev && !cleanedEnv.isTest,
+  isDev: cleanedEnv.isDev,
+  isTest: cleanedEnv.isTest,
+  ...(isCustomProtocolsDisabled ? { ALLOWED_CUSTOM_PROTOCOLS: "" } : {}),
+});
 
 const PLACEHOLDER_SECRET_REGEX = /replace|change[-_ ]?me|your[-_ ]?secret|secret[-_ ]?here|example|placeholder|securekey/i;
 

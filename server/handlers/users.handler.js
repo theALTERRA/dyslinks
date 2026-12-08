@@ -3,6 +3,8 @@ const bcrypt = require("bcryptjs");
 const locals = require("./locals.handler");
 const query = require("../queries");
 const utils = require("../utils");
+const redis = require("../redis");
+const knex = require("../knex");
 const mail = require("../mail");
 const env = require("../env");
 
@@ -64,15 +66,19 @@ async function setDefaultDomain(req, res) {
 async function remove(req, res) {
   await query.user.remove(req.user);
 
+  utils.deleteCurrentToken(res);
+  if (req.session) {
+    req.session = null;
+  }
+
   if (req.isHTML) {
-    utils.deleteCurrentToken(res);
     res.setHeader("HX-Trigger-After-Swap", "redirectToHomepage");
     res.render("partials/settings/delete_account", {
       success: "Account has been deleted. Logging out..."
     });
     return;
   }
-  
+
   return res.status(200).send("OK");
 };
 
@@ -88,10 +94,10 @@ async function removeByAdmin(req, res) {
         message
       });
     } else {
-      return res.status(400).send({ message });
+      throw new CustomError(message, 400);
     }
   }
-  
+
   if (user.id === req.user.id) {
     const message = "You cannot delete your own account from the admin panel.";
     if (req.isHTML) {
@@ -101,7 +107,7 @@ async function removeByAdmin(req, res) {
         message
       });
     } else {
-      return res.status(400).send({ message });
+      throw new CustomError(message, 400);
     }
   }
 
@@ -168,52 +174,100 @@ async function ban(req, res) {
     banned: true
   };
 
-  // 1. check if user exists
-  const user = await query.user.find({ id });
-
-  if (!user) {
-    throw new CustomError("No user has been found.", 400);
-  }
-
-  if (user.id === req.user.id) {
-    throw new utils.CustomError("You cannot ban your own account.", 400);
-  }
-
-  if (utils.isAdmin(user)) {
-    throw new CustomError("You cannot ban an admin account.", 400);
-  }
-
-  if (user.banned) {
-    throw new CustomError("User has been banned already.", 400);
-  }
-
-  let userDomains = [];
-  if (body.domains) {
-    userDomains = await query.domain.get({ user_id: id });
-  }
-
-  const tasks = [];
-
-  // 2. ban user (invalidate active sessions and revoke API key)
-  tasks.push(query.user.update({ id }, { ...update, apikey: null }, { increments: ["token_version"] }));
-  
-  // 3. ban user links
-  if (body.links) {
-    tasks.push(query.link.update({ user_id: id }, update));
-  }
-  
-  // 4. ban user domains and clear default_domain_id references
-  if (body.domains) {
-    tasks.push(query.domain.update({ user_id: id }, { ...update, shared: false }));
-    for (const domain of userDomains) {
-      tasks.push(query.user.clearDefaultDomain(domain.id));
+  const { user, cacheKeys } = await knex.transaction(async (trx) => {
+    const now = utils.dateToUTC(new Date());
+    const userQuery = trx("users").where({ id });
+    if (!knex.isSQLite) {
+      userQuery.forUpdate();
     }
-  }
+    const targetUser = await userQuery.first();
 
-  // 5. wait for all tasks to finish
-  await Promise.all(tasks).catch((err) => {
+    if (!targetUser) {
+      throw new CustomError("No user has been found.", 400);
+    }
+
+    if (targetUser.id === req.user.id) {
+      throw new CustomError("You cannot ban your own account.", 400);
+    }
+
+    if (utils.isAdmin(targetUser)) {
+      throw new CustomError("You cannot ban an admin account.", 400);
+    }
+
+    if (targetUser.banned) {
+      throw new CustomError("User has been banned already.", 400);
+    }
+
+    const keys = [];
+    if (env.REDIS_ENABLED) {
+      keys.push(redis.key.userById(targetUser.id));
+      if (targetUser.apikey) keys.push(redis.key.userByApiKey(targetUser.apikey));
+    }
+
+    // Ban user (invalidate active sessions and revoke API key)
+    await trx("users")
+      .where("id", targetUser.id)
+      .increment("token_version", 1)
+      .update({ ...update, apikey: null, updated_at: now });
+
+    // Ban user links
+    if (body.links) {
+      if (env.REDIS_ENABLED) {
+        const userLinks = await trx("links")
+          .select("address", "domain_id")
+          .where("user_id", targetUser.id);
+        for (const l of userLinks) {
+          if (l.address) keys.push(redis.key.link(l.address, l.domain_id));
+        }
+      }
+      await trx("links").where("user_id", targetUser.id).update({ ...update, updated_at: now });
+    }
+
+    // Ban user domains and clear default_domain_id references
+    if (body.domains) {
+      const userDomains = await trx("domains")
+        .select("id", "address")
+        .where("user_id", targetUser.id);
+
+      if (userDomains.length > 0) {
+        const domainIds = userDomains.map(d => d.id);
+        if (env.REDIS_ENABLED) {
+          for (const d of userDomains) {
+            if (d.address) keys.push(redis.key.domain(d.address));
+          }
+        }
+        await trx("domains")
+          .where("user_id", targetUser.id)
+          .update({ ...update, shared: false, updated_at: now });
+
+        const CHUNK_SIZE = 500;
+        for (let i = 0; i < domainIds.length; i += CHUNK_SIZE) {
+          const chunk = domainIds.slice(i, i + CHUNK_SIZE);
+          if (env.REDIS_ENABLED) {
+            const defaultUsers = await trx("users")
+              .select("id", "apikey")
+              .whereIn("default_domain_id", chunk);
+            for (const u of defaultUsers) {
+              if (u.id !== undefined && u.id !== null) keys.push(redis.key.userById(u.id));
+              if (u.apikey) keys.push(redis.key.userByApiKey(u.apikey));
+            }
+          }
+          await trx("users")
+            .whereIn("default_domain_id", chunk)
+            .update({ default_domain_id: null, updated_at: now });
+        }
+      }
+    }
+
+    return { user: targetUser, cacheKeys: keys };
+  }).catch((err) => {
+    if (err instanceof CustomError) throw err;
     throw new CustomError("Couldn't ban entries.");
   });
+
+  if (env.REDIS_ENABLED && cacheKeys.length > 0) {
+    await redis.safeDelMany(cacheKeys);
+  }
 
   // 6. send response
   if (req.isHTML) {

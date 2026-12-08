@@ -114,7 +114,7 @@ const oidc = authenticate("oidc", "Unauthorized", true, "page");
 
 async function attachHeaderUser(req, res) {
   if (req.user) {
-    res.locals.user = req.user;
+    res.locals.user = utils.sanitize.user_view(req.user);
     res.locals.isAdmin = utils.isAdmin(req.user);
     return;
   }
@@ -125,7 +125,7 @@ async function attachHeaderUser(req, res) {
         utils.deleteCurrentToken(res);
       } else if (!err && user && user.verified) {
         req.user = { ...user, admin: utils.isAdmin(user) };
-        res.locals.user = req.user;
+        res.locals.user = utils.sanitize.user_view(req.user);
         res.locals.isAdmin = req.user.admin;
       }
       resolve();
@@ -140,7 +140,7 @@ async function jwtLooseHeader(req, res, next) {
 
 function admin(req, res, next) {
   if (req.user.admin) return next();
-  throw new CustomError("Unauthorized", 401);
+  throw new CustomError("Forbidden.", 403);
 }
 
 function customDomainAccess(req, res, next) {
@@ -184,6 +184,14 @@ async function signup(req, res) {
     return res.status(201).send({ token });
   }
 
+  if (req.suppressSignupEmail) {
+    if (req.isHTML) {
+      res.render("partials/auth/verify");
+      return;
+    }
+    return res.status(201).send({ message: "A verification email has been sent." });
+  }
+
   let user;
   if (req.existingUnverifiedUser) {
     // Never overwrite password for an existing unverified account; only rotate verification token
@@ -201,9 +209,11 @@ async function signup(req, res) {
       user = await query.user.add({ email, password });
     } catch (err) {
       if (utils.isUniqueConstraintError(err)) {
-        const error = "You can't use this email address.";
-        res.locals.errors = { email: error };
-        throw new CustomError(error, 400);
+        if (req.isHTML) {
+          res.render("partials/auth/verify");
+          return;
+        }
+        return res.status(201).send({ message: "A verification email has been sent." });
       }
       throw err;
     }
@@ -222,7 +232,7 @@ async function signup(req, res) {
 async function createAdminUser(req, res) {
   if (env.ADMIN_BOOTSTRAP_SECRET) {
     const provided =
-      typeof req.body.bootstrap_secret === "string"
+      typeof req.body.bootstrap_secret === "string" && req.body.bootstrap_secret.length > 0
         ? req.body.bootstrap_secret
         : typeof req.headers["x-bootstrap-secret"] === "string"
           ? req.headers["x-bootstrap-secret"]
@@ -272,7 +282,7 @@ async function createAdminUser(req, res) {
   }
 
   if (env.REDIS_ENABLED) {
-    redis.safeDel("any-user");
+    await redis.safeDel("any-user");
   }
 
   const token = utils.signToken(user);
@@ -362,12 +372,12 @@ function hasDifferentSessionCookie(req, userId) {
   }
 }
 
-async function verify(req, res, next) {
-  if (!req.params.verificationToken) return next();
+async function verifyConfirm(req, res) {
+  const verificationToken = req.body.verification_token;
 
   const user = await query.user.update(
     {
-      verification_token: req.params.verificationToken,
+      verification_token: verificationToken,
       verification_expires: [">", utils.dateToUTC(new Date())],
       banned: false,
     },
@@ -377,18 +387,32 @@ async function verify(req, res, next) {
       verification_expires: null
     }
   );
-  
-  if (user) {
-    res.locals.token_verified = true;
-    if (!hasDifferentSessionCookie(req, user.id)) {
-      const token = utils.signToken(user);
-      utils.deleteCurrentToken(res);
-      utils.setToken(res, token);
-      req.cookies.token = token;
+
+  if (user && !hasDifferentSessionCookie(req, user.id)) {
+    const token = utils.signToken(user);
+    utils.deleteCurrentToken(res);
+    utils.setToken(res, token);
+    req.cookies.token = token;
+    if (!req.user) {
+      req.user = { ...user, admin: utils.isAdmin(user) };
     }
   }
-  
-  return next();
+
+  if (req.isHTML) {
+    await attachHeaderUser(req, res);
+    res.status(user ? 200 : 400).render("verify", {
+      layout: "layout",
+      title: "Verify",
+      token_verified: !!user,
+    });
+    return;
+  }
+
+  if (!user) {
+    throw new CustomError("Verification token is invalid or expired.", 400);
+  }
+
+  return res.status(200).send({ message: "Your account has been verified." });
 }
 
 async function changePassword(req, res) {
@@ -401,10 +425,17 @@ async function changePassword(req, res) {
 
   const salt = await bcrypt.genSalt(12);
   const newpassword = await bcrypt.hash(req.body.newpassword, salt);
-  
+
   const user = await query.user.update(
     { id: req.user.id },
-    { password: newpassword },
+    {
+      password: newpassword,
+      reset_password_token: null,
+      reset_password_expires: null,
+      change_email_token: null,
+      change_email_expires: null,
+      change_email_address: null,
+    },
     { increments: ["token_version"] }
   );
   
@@ -490,9 +521,15 @@ async function newPassword(req, res) {
       reset_password_expires: [">", utils.dateToUTC(new Date())],
       banned: false,
     },
-    { 
-      reset_password_expires: null, 
+    {
+      reset_password_expires: null,
       reset_password_token: null,
+      verification_token: null,
+      verification_expires: null,
+      change_email_token: null,
+      change_email_expires: null,
+      change_email_address: null,
+      verified: true,
       apikey: null,
       password,
     },
@@ -556,23 +593,20 @@ async function changeEmailRequest(req, res) {
   return res.status(200).send({ message });
 }
 
-async function changeEmail(req, res, next) {
-  const changeEmailToken = req.params.changeEmailToken;
-  
-  if (changeEmailToken) {
-    const nowUTC = utils.dateToUTC(new Date());
-    const foundUser = await query.user.find({
-      change_email_token: changeEmailToken,
-      change_email_expires: [">", nowUTC],
-      banned: false,
-    });
-  
-    if (!foundUser || !foundUser.change_email_address) return next();
-  
+async function changeEmailConfirm(req, res) {
+  const changeEmailToken = req.body.change_email_token;
+  const nowUTC = utils.dateToUTC(new Date());
+  const foundUser = await query.user.find({
+    change_email_token: changeEmailToken,
+    change_email_expires: [">", nowUTC],
+    banned: false,
+  });
+
+  let user = null;
+  if (foundUser && foundUser.change_email_address) {
     const previousEmail = foundUser.email;
     const newEmail = foundUser.change_email_address;
 
-    let user;
     try {
       user = await query.user.update(
         {
@@ -585,33 +619,50 @@ async function changeEmail(req, res, next) {
           change_email_token: null,
           change_email_expires: null,
           change_email_address: null,
+          reset_password_token: null,
+          reset_password_expires: null,
           email: newEmail
         },
         { increments: ["token_version"] }
       );
     } catch (err) {
-      if (utils.isUniqueConstraintError(err)) {
-        return next();
+      if (!utils.isUniqueConstraintError(err)) {
+        throw err;
       }
-      throw err;
+      user = null;
     }
-  
+
     if (user) {
       if (env.MAIL_ENABLED) {
         mail.emailChangedNotice(previousEmail, newEmail).catch((err) => {
           console.error("Send email-changed notice error:", err?.message || err);
         });
       }
-      res.locals.token_verified = true;
       if (!hasDifferentSessionCookie(req, user.id)) {
         const token = utils.signToken(user);
         utils.deleteCurrentToken(res);
         utils.setToken(res, token);
         req.cookies.token = token;
+        req.user = { ...user, admin: utils.isAdmin(user) };
       }
     }
   }
-  return next();
+
+  if (req.isHTML) {
+    await attachHeaderUser(req, res);
+    res.status(user ? 200 : 400).render("verify_change_email", {
+      layout: "layout",
+      title: "Verifying email",
+      token_verified: !!user,
+    });
+    return;
+  }
+
+  if (!user) {
+    throw new CustomError("Verification token is invalid or expired.", 400);
+  }
+
+  return res.status(200).send({ message: "Your email address has been verified." });
 }
 
 function featureAccess(features, redirect) {
@@ -637,7 +688,7 @@ module.exports = {
   admin,
   apikey,
   attachHeaderUser,
-  changeEmail,
+  changeEmailConfirm,
   changeEmailRequest,
   changePassword,
   createAdminUser,
@@ -658,5 +709,5 @@ module.exports = {
   oidc,
   resetPassword,
   signup,
-  verify,
+  verifyConfirm,
 }

@@ -26,6 +26,7 @@
         hx-get="/confirm-domain-ban"
         hx-target="#admin-table-dialog .content-wrapper"
         hx-indicator="#admin-table-dialog"
+        hx-sync="#admin-table-dialog:replace"
         hx-vals='{"id":"{{id}}"}'
       >
         {{> icons/stop}}
@@ -40,6 +41,7 @@
       hx-get="/confirm-domain-delete-admin"
       hx-target="#admin-table-dialog .content-wrapper"
       hx-indicator="#admin-table-dialog"
+      hx-sync="#admin-table-dialog:replace"
       hx-vals='{"id":"{{id}}"}'
     >
       {{> icons/trash}}

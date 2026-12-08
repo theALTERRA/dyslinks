@@ -63,6 +63,28 @@ async function find(match) {
   return domain;
 }
 
+async function findBanned(addresses) {
+  const unique = Array.from(
+    new Set(
+      (Array.isArray(addresses) ? addresses : [])
+        .map((a) => String(a || "").trim().toLowerCase())
+        .filter(Boolean)
+    )
+  );
+  if (unique.length === 0) return null;
+
+  for (let i = 0; i < unique.length; i += 200) {
+    const chunk = unique.slice(i, i + 200);
+    const banned = await knex("domains")
+      .where({ banned: true })
+      .whereIn("address", chunk)
+      .first();
+    if (banned) return banned;
+  }
+
+  return null;
+}
+
 function get(match) {
   return knex("domains").where(match);
 }
@@ -369,6 +391,7 @@ module.exports = {
   add,
   create,
   find,
+  findBanned,
   get,
   getAdmin,
   getForUser,

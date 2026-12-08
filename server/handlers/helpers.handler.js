@@ -28,13 +28,31 @@ function error(error, req, res, _next) {
   const statusCode = error.statusCode ?? 500;
 
   if (req.isHTML && req.viewTemplate) {
+    const isHtmx = req.headers["hx-request"] === "true";
+    if (!isHtmx) {
+      if (req.viewTemplate === "partials/protected/form") {
+        return res.status(statusCode).render("protected", {
+          layout: "layout",
+          title: "Protected short link",
+          error: message,
+        });
+      }
+      if (res.locals.layout === null) {
+        return res.status(statusCode).render("error", {
+          layout: "layout",
+          message: "An error occurred. Please try again later.",
+        });
+      }
+    }
     res.locals.error = message;
     res.render(req.viewTemplate);
     return;
   }
 
   if (req.isHTML) {
+    const isHtmx = req.headers["hx-request"] === "true";
     res.status(statusCode).render("error", {
+      ...(!isHtmx && { layout: "layout" }),
       message: "An error occurred. Please try again later."
     });
     return;
@@ -152,20 +170,28 @@ function verifyOrigin(req, res, next) {
     ? String(rawForwardedHost).split(",").map(h => h.trim()).filter(Boolean).pop()
     : null;
   const defaultDomain = env.DEFAULT_DOMAIN.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  const defaultHost = utils.normalizeHostname(defaultDomain);
+  const { host: reqHost } = utils.normalizeHostHeader(forwardedHost || req.headers.host, defaultDomain);
+  const isCustomDomainRequest = Boolean(reqHost && reqHost !== defaultHost);
   const allowedHosts = new Set(
     [defaultDomain, forwardedHost, req.headers.host]
       .filter(Boolean)
       .map(h => String(h).trim().toLowerCase())
       .filter(Boolean)
   );
-  const requireHttps = env.isProd && !utils.isLocalDomain(env.DEFAULT_DOMAIN);
+  const prodNonLocal = env.isProd && !utils.isLocalDomain(env.DEFAULT_DOMAIN);
 
   const isAllowedUrl = (rawUrl) => {
     try {
       const parsed = new URL(rawUrl);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+      const parsedHost = parsed.host.toLowerCase();
+      if (!allowedHosts.has(parsedHost)) return false;
+      const { host: normalizedParsedHost } = utils.normalizeHostHeader(parsedHost, defaultDomain);
+      const isDefaultTarget = normalizedParsedHost === defaultHost;
+      const requireHttps = prodNonLocal && (isDefaultTarget || !isCustomDomainRequest || env.CUSTOM_DOMAIN_USE_HTTPS);
       if (requireHttps && parsed.protocol !== "https:") return false;
-      return allowedHosts.has(parsed.host.toLowerCase());
+      return true;
     } catch {
       return false;
     }
@@ -215,6 +241,7 @@ function rateLimit(params) {
   if (env.REDIS_ENABLED) {
     store = new RateLimitRedisStore({
       sendCommand: (...args) => redis.client.call(...args),
+      prefix: "",
     })
   }
 

@@ -42,25 +42,57 @@ if (/^\d+$/.test(trustProxy) && trustProxy !== "0") {
 }
 
 const isLocalDefaultDomain = utils.isLocalDomain(env.DEFAULT_DOMAIN);
+const defaultHostNormalized = utils.normalizeHostname(env.DEFAULT_DOMAIN);
 
-app.use(helmet({
+const baseCspDirectives = {
+  defaultSrc: ["'self'"],
+  baseUri: ["'self'"],
+  objectSrc: ["'none'"],
+  frameAncestors: ["'none'"],
+  formAction: ["'self'"],
+  connectSrc: ["'self'"],
+  fontSrc: ["'self'"],
+  imgSrc: ["'self'", "data:"],
+  styleSrc: ["'self'", "'unsafe-inline'"],
+  scriptSrc: ["'self'"],
+};
+
+const defaultHelmet = helmet({
   contentSecurityPolicy: {
     directives: {
-      defaultSrc: ["'self'"],
-      baseUri: ["'self'"],
-      objectSrc: ["'none'"],
-      frameAncestors: ["'none'"],
-      formAction: ["'self'"],
-      connectSrc: ["'self'"],
-      fontSrc: ["'self'"],
-      imgSrc: ["'self'", "data:"],
-      styleSrc: ["'self'", "'unsafe-inline'"],
-      scriptSrc: ["'self'"],
+      ...baseCspDirectives,
       upgradeInsecureRequests: env.isProd && !isLocalDefaultDomain ? [] : null,
     },
   },
   referrerPolicy: { policy: "strict-origin-when-cross-origin" },
-}));
+});
+
+const httpCustomDomainHelmet = helmet({
+  contentSecurityPolicy: {
+    directives: {
+      ...baseCspDirectives,
+      upgradeInsecureRequests: null,
+    },
+  },
+  strictTransportSecurity: false,
+  referrerPolicy: { policy: "strict-origin-when-cross-origin" },
+});
+
+app.use((req, res, next) => {
+  if (env.isProd && !isLocalDefaultDomain && !env.CUSTOM_DOMAIN_USE_HTTPS) {
+    const trustProxyFn = req.app.get("trust proxy fn");
+    const isTrustedProxy = typeof trustProxyFn === "function" && trustProxyFn(req.socket?.remoteAddress, 0);
+    const rawForwardedHost = isTrustedProxy ? req.headers["x-forwarded-host"] : null;
+    const forwardedHost = rawForwardedHost
+      ? String(rawForwardedHost).split(",").map(h => h.trim()).filter(Boolean).pop()
+      : null;
+    const { host } = utils.normalizeHostHeader(forwardedHost || req.headers.host, env.DEFAULT_DOMAIN);
+    if (host && host !== defaultHostNormalized) {
+      return httpCustomDomainHelmet(req, res, next);
+    }
+  }
+  return defaultHelmet(req, res, next);
+});
 app.use(cookieParser());
 app.use(express.json({ limit: "100kb" }));
 app.use(express.urlencoded({ extended: true, limit: "100kb" }));
@@ -77,13 +109,26 @@ if (env.OIDC_ENABLED) {
     .update("dyslinks:oidc-session")
     .digest("hex");
 
-  app.use(session({
+  const oidcSessionMiddleware = session({
     keys: [oidcSessionKey],
     maxAge: 1000 * 60 * 15, // 15 minutes (only needed for OIDC PKCE handshake)
     httpOnly: true,
     secure: env.isProd && !isLocalDefaultDomain,
     sameSite: "lax",
-  }));
+  });
+
+  app.use(
+    [
+      "/login/oidc",
+      "/api/auth/login",
+      "/api/v2/auth/login",
+      "/api/auth/logout",
+      "/api/v2/auth/logout",
+      "/api/users/delete",
+      "/api/v2/users/delete",
+    ],
+    oidcSessionMiddleware
+  );
 }
 
 // serve static

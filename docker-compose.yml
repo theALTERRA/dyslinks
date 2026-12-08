@@ -15,8 +15,9 @@ services:
         required: false
     environment:
       PORT: "3000"
-      # Required in production (minimum 32 random characters)
-      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (generate with: openssl rand -hex 32)}
+      # Required in production (minimum 32 random characters; supports JWT_SECRET or JWT_SECRET_FILE)
+      JWT_SECRET: ${JWT_SECRET:-}
+      JWT_SECRET_FILE: ${JWT_SECRET_FILE:-}
       # Site branding & public domain
       SITE_NAME: ${SITE_NAME:-Dyslinks}
       DEFAULT_DOMAIN: ${DEFAULT_DOMAIN:-localhost:3000}
@@ -31,7 +32,7 @@ services:
       - "${HOST_BIND:-127.0.0.1}:${HOST_PORT:-3000}:3000"
     volumes:
       - db_data_sqlite:/var/lib/dyslinks
-      - custom:/dyslinks/custom
+      - custom:/dyslinks/custom:ro
 
 volumes:
   db_data_sqlite:

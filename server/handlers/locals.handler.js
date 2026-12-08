@@ -64,7 +64,7 @@ function resolveUserDefaultDomain(user, availableDomains) {
 
 async function user(req, res, next) {
   const user = req.user;
-  res.locals.user = user;
+  res.locals.user = utils.sanitize.user_view(user);
   if (user) {
     const canUseCustomDomains = !env.DISALLOW_CUSTOM_DOMAINS || utils.isAdmin(user);
     const [ownDomains, availableDomains, usedDomains] = await Promise.all([

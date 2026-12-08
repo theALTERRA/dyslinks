@@ -1,6 +1,6 @@
 const p = require("../../package.json");
 
-const authSecurity = [{ APIKeyAuth: [] }];
+const authSecurity = [{ APIKeyAuth: [] }, { CookieAuth: [] }];
 
 const paginationParameters = [
   {
@@ -272,7 +272,11 @@ module.exports = {
           "403": { $ref: "#/components/responses/Forbidden" },
           "429": { $ref: "#/components/responses/TooManyRequests" }
         },
-        security: authSecurity
+        security: [
+          { APIKeyAuth: [] },
+          { CookieAuth: [] },
+          {}
+        ]
       }
     },
     "/links/bulk-delete": {
@@ -314,7 +318,7 @@ module.exports = {
       post: {
         tags: ["links"],
         summary: "Report a link",
-        description: "Report an abusive link hosted on `DEFAULT_DOMAIN`. Requires `MAIL_ENABLED=true`.",
+        description: "Report an abusive link hosted on `DEFAULT_DOMAIN` or a registered custom/shared domain. Requires `MAIL_ENABLED=true` and `REPORT_EMAIL`.",
         requestBody: {
           required: true,
           content: {
@@ -337,7 +341,6 @@ module.exports = {
             }
           },
           "400": { $ref: "#/components/responses/BadRequest" },
-          "403": { $ref: "#/components/responses/Forbidden" },
           "429": { $ref: "#/components/responses/TooManyRequests" }
         }
       }
@@ -791,7 +794,8 @@ module.exports = {
           },
           "400": { $ref: "#/components/responses/BadRequest" },
           "401": { $ref: "#/components/responses/Unauthorized" },
-          "403": { $ref: "#/components/responses/Forbidden" }
+          "403": { $ref: "#/components/responses/Forbidden" },
+          "409": { $ref: "#/components/responses/Conflict" }
         },
         security: authSecurity
       }
@@ -1186,6 +1190,16 @@ module.exports = {
           }
         }
       },
+      Conflict: {
+        description: "Operation conflicts with an existing resource (for example, detaching a slug that already exists on the default domain).",
+        content: {
+          "application/json": {
+            schema: {
+              $ref: "#/components/schemas/Error"
+            }
+          }
+        }
+      },
       TooManyRequests: {
         description: "Rate limit exceeded.",
         content: {
@@ -1284,6 +1298,9 @@ module.exports = {
           },
           homepage: {
             type: "string"
+          },
+          is_http_homepage: {
+            type: "boolean"
           },
           created_at: {
             type: "string",
@@ -1516,6 +1533,7 @@ module.exports = {
           uuid: { type: "string", format: "uuid" },
           address: { type: "string" },
           homepage: { type: "string", nullable: true },
+          is_http_homepage: { type: "boolean" },
           banned: { type: "boolean" },
           shared: { type: "boolean" },
           user_id: { type: "integer", nullable: true },
@@ -1586,7 +1604,7 @@ module.exports = {
           },
           expire_in: {
             type: "string",
-            description: "Duration string (minimum 1 minute).",
+            description: "Duration string (1 minute to 100 years).",
             example: "2 hours"
           },
           password: {
@@ -1629,14 +1647,22 @@ module.exports = {
           expire_in: {
             type: "string",
             nullable: true,
-            description: "Duration string (minimum 1 minute). Pass `null` or `\"\"` to remove expiration.",
+            description: "Duration string (1 minute to 100 years). Pass `null` or `\"\"` to remove expiration.",
             example: "2 days"
           },
           password: {
-            type: "string",
-            minLength: 6,
-            maxLength: 64,
             nullable: true,
+            oneOf: [
+              {
+                type: "string",
+                minLength: 6,
+                maxLength: 64
+              },
+              {
+                type: "string",
+                enum: [""]
+              }
+            ],
             description: "Pass `null` or `\"\"` to remove password protection."
           }
         }
@@ -1698,7 +1724,7 @@ module.exports = {
           link: {
             type: "string",
             maxLength: 2040,
-            description: "Short link URL on `DEFAULT_DOMAIN` to report."
+            description: "Short link URL on `DEFAULT_DOMAIN` or a registered custom/shared domain to report."
           }
         }
       },
@@ -1866,6 +1892,12 @@ module.exports = {
         type: "apiKey",
         name: "X-API-KEY",
         in: "header"
+      },
+      CookieAuth: {
+        type: "apiKey",
+        name: "token",
+        in: "cookie",
+        description: "HttpOnly JWT session cookie issued by web login endpoints."
       }
     }
   }

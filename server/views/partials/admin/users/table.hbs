@@ -77,6 +77,7 @@
           hx-get="/create-user"
           hx-target="#admin-table-dialog .content-wrapper"
           hx-indicator="#admin-table-dialog"
+          hx-sync="#admin-table-dialog:replace"
         >
           <span>{{> icons/new_user}}</span>
           Create user

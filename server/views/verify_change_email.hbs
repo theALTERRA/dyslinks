@@ -5,6 +5,17 @@
       <h1 data-redirect="/">
         Email address is verified. Redirecting to homepage...
       </h1>
+    {{else if token_pending}}
+      <h1>
+        Confirm your new email address
+      </h1>
+      <p>{{new_email}}</p>
+      <form method="post" action="/api/auth/verify-email">
+        <input type="hidden" name="change_email_token" value="{{change_email_token}}" />
+        <button type="submit" class="primary">
+          Confirm email change
+        </button>
+      </form>
     {{else}}
       <h1>
         {{> icons/x}}

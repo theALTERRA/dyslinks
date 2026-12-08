@@ -5,6 +5,16 @@
       <h1 data-redirect="/">
         Your account has been verified. Redirecting to homepage...
       </h1>
+    {{else if token_pending}}
+      <h1>
+        Verify your account
+      </h1>
+      <form method="post" action="/api/auth/verify">
+        <input type="hidden" name="verification_token" value="{{verification_token}}" />
+        <button type="submit" class="primary">
+          Verify account
+        </button>
+      </form>
     {{else}}
       <h1>
         {{> icons/x}}

@@ -55,6 +55,7 @@
       hx-get="/confirm-link-delete"
       hx-target="#link-dialog .content-wrapper"
       hx-indicator="#link-dialog"
+      hx-sync="#link-dialog:replace"
       hx-vals='{"id":"{{id}}"}'
     >
       {{> icons/trash}}

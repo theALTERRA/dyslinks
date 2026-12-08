@@ -24,7 +24,7 @@ class CustomError extends Error {
   }
 }
 
-const urlRegex = /^(?:(?:(?:https?|ftp):)?\/\/)(?:\S+(?::\S*)?@)?(?:(?!(?:10|127)(?:\.\d{1,3}){3})(?!(?:169\.254|192\.168)(?:\.\d{1,3}){2})(?!172\.(?:1[6-9]|2\d|3[0-1])(?:\.\d{1,3}){2})(?:[1-9]\d?|1\d\d|2[01]\d|22[0-3])(?:\.(?:1?\d{1,2}|2[0-4]\d|25[0-5])){2}(?:\.(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-4]))|(?:(?:[a-z0-9\u00a1-\uffff][a-z0-9\u00a1-\uffff_-]{0,62})?[a-z0-9\u00a1-\uffff]\.)+(?:[a-z\u00a1-\uffff]{2,}\.?))(?::\d{2,5})?(?:[/?#]\S*)?$/i;
+const urlRegex = /^(?:(?:(?:https?|ftp):)?\/\/)(?:\S+(?::\S*)?@)?(?:(?!(?:10|127)(?:\.\d{1,3}){3})(?!(?:169\.254|192\.168)(?:\.\d{1,3}){2})(?!172\.(?:1[6-9]|2\d|3[0-1])(?:\.\d{1,3}){2})(?:[1-9]\d?|1\d\d|2[01]\d|22[0-3])(?:\.(?:1?\d{1,2}|2[0-4]\d|25[0-5])){2}(?:\.(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-4]))|(?:(?:[a-z0-9\u00a1-\uffff][a-z0-9\u00a1-\uffff_-]{0,62})?[a-z0-9\u00a1-\uffff]\.)+(?:(?:xn--[a-z0-9-]{2,}|[a-z\u00a1-\uffff]{2,})\.?))(?::\d{2,5})?(?:[/?#]\S*)?$/i;
 
 const ALLOWED_CUSTOM_PROTOCOLS = new Set(
   String(env.ALLOWED_CUSTOM_PROTOCOLS || "")
@@ -109,10 +109,55 @@ function isPrivateIPv4(host) {
   );
 }
 
+function expandIPv6(address) {
+  const cleaned = address.split("%")[0].toLowerCase();
+  const doubleColonParts = cleaned.split("::");
+  if (doubleColonParts.length > 2) return null;
+
+  const parseSegment = (segment) => {
+    if (!segment) return [];
+    const tokens = segment.split(":");
+    const out = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (token.includes(".")) {
+        if (i !== tokens.length - 1 || !net.isIPv4(token)) return null;
+        const octets = token.split(".").map(Number);
+        out.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(token)) return null;
+        out.push(parseInt(token, 16));
+      }
+    }
+    return out;
+  };
+
+  if (doubleColonParts.length === 2) {
+    const left = parseSegment(doubleColonParts[0]);
+    const right = parseSegment(doubleColonParts[1]);
+    if (!left || !right) return null;
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) return null;
+    return [...left, ...new Array(missing).fill(0), ...right];
+  }
+
+  const groups = parseSegment(cleaned);
+  return groups && groups.length === 8 ? groups : null;
+}
+
+function groupsToIPv4(highGroup, lowGroup) {
+  return [
+    highGroup >> 8,
+    highGroup & 0xff,
+    lowGroup >> 8,
+    lowGroup & 0xff,
+  ].join(".");
+}
+
 // expects a WHATWG-normalized hostname (e.g. new URL(...).hostname)
 function isPrivateHostname(hostname) {
   if (!hostname) return true;
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   if (host === "localhost" || host.endsWith(".localhost")) return true;
 
   if (net.isIPv4(host)) return isPrivateIPv4(host);
@@ -120,18 +165,48 @@ function isPrivateHostname(hostname) {
   // only treat the value as IPv6 when it actually is one; plain domain names
   // such as "fcbarcelona.com" or "fdroid.org" must not match the fc00::/7 checks
   if (net.isIPv6(host)) {
-    if (host === "::" || host === "::1") return true;
-    if (/^f[cd][0-9a-f]{0,2}:/.test(host)) return true; // fc00::/7 unique local
-    if (/^fe[89ab][0-9a-f]?:/.test(host)) return true;  // fe80::/10 link local
-    if (/^ff[0-9a-f]{2}:/.test(host)) return true; // ff00::/8 multicast
-    const mapped = host.match(/^::ffff:(?:(\d+\.\d+\.\d+\.\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/);
-    if (mapped) {
-      const v4 = mapped[1] || [
-        parseInt(mapped[2], 16) >> 8, parseInt(mapped[2], 16) & 255,
-        parseInt(mapped[3], 16) >> 8, parseInt(mapped[3], 16) & 255,
-      ].join(".");
-      return isPrivateIPv4(v4);
+    const groups = expandIPv6(host);
+    if (!groups) return true;
+
+    const firstSixZero =
+      groups[0] === 0 &&
+      groups[1] === 0 &&
+      groups[2] === 0 &&
+      groups[3] === 0 &&
+      groups[4] === 0 &&
+      groups[5] === 0;
+
+    // :: (unspecified), ::1 (loopback), and ::/96 (IPv4-compatible transitional)
+    if (firstSixZero) {
+      if (groups[6] === 0 && (groups[7] === 0 || groups[7] === 1)) return true;
+      return isPrivateIPv4(groupsToIPv4(groups[6], groups[7]));
     }
+
+    // ::ffff:0:0/96 (IPv4-mapped)
+    if (
+      groups[0] === 0 &&
+      groups[1] === 0 &&
+      groups[2] === 0 &&
+      groups[3] === 0 &&
+      groups[4] === 0 &&
+      groups[5] === 0xffff
+    ) {
+      return isPrivateIPv4(groupsToIPv4(groups[6], groups[7]));
+    }
+
+    // 64:ff9b::/96 (NAT64) and 64:ff9b:1::/48 (local-use NAT64)
+    if (groups[0] === 0x0064 && groups[1] === 0xff9b) {
+      if (groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0) {
+        return isPrivateIPv4(groupsToIPv4(groups[6], groups[7]));
+      }
+      if (groups[2] === 0x0001) return true;
+    }
+
+    if ((groups[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
+    if ((groups[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link local
+    if ((groups[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    if (groups[0] === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) return true; // 100::/64 discard
+    if (groups[0] === 0x2001 && groups[1] === 0x0db8) return true; // 2001:db8::/32 documentation
   }
 
   return false;
@@ -260,7 +335,7 @@ function normalizeHostname(host) {
     .replace(/^https?:\/\//i, "")
     .split(/[/?#]/)[0]
     .replace(/^www\./i, "")
-    .replace(/\.+$/, "")
+    .replace(/\.+(?=(?::\d+)?$)/, "")
     .toLowerCase();
 }
 
@@ -579,12 +654,20 @@ const sanitize = {
     return {
       ...user,
       ...timestamps,
+      verified: !!user.verified,
       banned: !!user.banned,
       links_count: Number(user.links_count ?? 0).toLocaleString("en-US"),
       relative_created_at: getTimeAgo(timestamps.created_at),
       relative_updated_at: getTimeAgo(timestamps.updated_at),
     }
   },
+  user_view: user => user ? ({
+    id: user.id,
+    email: user.email,
+    role: user.role,
+    admin: isAdmin(user),
+    apikey: !!user.apikey,
+  }) : null,
   domain_admin: domain => {
     const timestamps = parseTimestamps(domain);
     return {

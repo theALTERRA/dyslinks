@@ -119,7 +119,6 @@ router.get(
 
 router.get(
   "/verify-email/:changeEmailToken",
-  asyncHandler(auth.changeEmail),
   asyncHandler(auth.jwtLoosePage),
   asyncHandler(locals.user),
   asyncHandler(renders.verifyChangeEmail)
@@ -127,7 +126,6 @@ router.get(
 
 router.get(
   "/verify/:verificationToken",
-  asyncHandler(auth.verify),
   asyncHandler(auth.jwtLoosePage),
   asyncHandler(locals.user),
   asyncHandler(renders.verify)
@@ -144,6 +142,7 @@ router.get(
 router.get(
   "/confirm-link-delete", 
   locals.noLayout,
+  locals.viewTemplate("partials/links/dialog/message"),
   asyncHandler(auth.jwt),
   asyncHandler(renders.confirmLinkDelete)
 );
@@ -152,6 +151,7 @@ router.post(
   "/confirm-links-delete",
   helpers.verifyOrigin,
   locals.noLayout,
+  locals.viewTemplate("partials/links/dialog/message"),
   asyncHandler(auth.jwt),
   asyncHandler(renders.confirmLinksDelete)
 );
@@ -168,6 +168,7 @@ router.get(
 router.get(
   "/confirm-user-delete", 
   locals.noLayout,
+  locals.viewTemplate("partials/admin/dialog/message"),
   asyncHandler(auth.jwt),
   asyncHandler(auth.admin), 
   asyncHandler(renders.confirmUserDelete)
@@ -176,6 +177,7 @@ router.get(
 router.get(
   "/confirm-user-ban", 
   locals.noLayout,
+  locals.viewTemplate("partials/admin/dialog/message"),
   asyncHandler(auth.jwt),
   asyncHandler(auth.admin), 
   asyncHandler(renders.confirmUserBan)
@@ -184,6 +186,7 @@ router.get(
 router.get(
   "/create-user", 
   locals.noLayout,
+  locals.viewTemplate("partials/admin/dialog/message"),
   asyncHandler(auth.jwt),
   asyncHandler(auth.admin), 
   asyncHandler(renders.createUser)
@@ -192,6 +195,7 @@ router.get(
 router.get(
   "/add-domain", 
   locals.noLayout,
+  locals.viewTemplate("partials/admin/dialog/message"),
   asyncHandler(auth.jwt),
   asyncHandler(auth.admin), 
   asyncHandler(renders.addDomainAdmin)

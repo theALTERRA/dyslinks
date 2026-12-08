@@ -14,7 +14,8 @@ services:
         required: false
     environment:
       PORT: "3000"
-      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (generate with: openssl rand -hex 32)}
+      JWT_SECRET: ${JWT_SECRET:-}
+      JWT_SECRET_FILE: ${JWT_SECRET_FILE:-}
       SITE_NAME: ${SITE_NAME:-Dyslinks}
       DEFAULT_DOMAIN: ${DEFAULT_DOMAIN:-localhost:3000}
       TRUST_PROXY: ${TRUST_PROXY:-true}
@@ -25,12 +26,13 @@ services:
       REDIS_ENABLED: "true"
       REDIS_HOST: redis
       REDIS_PORT: 6379
-      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_PASSWORD_FILE: ${REDIS_PASSWORD_FILE:-}
     ports:
       - "${HOST_BIND:-127.0.0.1}:${HOST_PORT:-3000}:3000"
     volumes:
       - db_data_sqlite:/var/lib/dyslinks
-      - custom:/dyslinks/custom
+      - custom:/dyslinks/custom:ro
     depends_on:
       redis:
         condition: service_healthy
@@ -39,13 +41,30 @@ services:
     image: redis:7-alpine
     container_name: dyslinks-redis
     restart: unless-stopped
-    command: ["sh", "-c", 'exec redis-server --requirepass "$$REDISCLI_AUTH"']
+    command:
+      - sh
+      - -c
+      - |
+        umask 077
+        if [ -n "$$REDIS_PASSWORD_FILE" ] && [ -r "$$REDIS_PASSWORD_FILE" ]; then
+          REDIS_PASS=$$(tr -d '\r\n' < "$$REDIS_PASSWORD_FILE")
+        else
+          REDIS_PASS="$$REDISCLI_AUTH"
+        fi
+        if [ -z "$$REDIS_PASS" ]; then
+          echo "REDIS_PASSWORD or REDIS_PASSWORD_FILE must be set" >&2
+          exit 1
+        fi
+        ESCAPED_PASS=$$(printf '%s' "$$REDIS_PASS" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
+        printf 'requirepass "%s"\n' "$$ESCAPED_PASS" > /tmp/redis.conf
+        exec redis-server /tmp/redis.conf
     environment:
-      REDISCLI_AUTH: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-}
+      REDIS_PASSWORD_FILE: ${REDIS_PASSWORD_FILE:-}
     expose:
       - 6379
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", 'if [ -n "$$REDIS_PASSWORD_FILE" ] && [ -r "$$REDIS_PASSWORD_FILE" ]; then REDISCLI_AUTH=$$(tr -d "\r\n" < "$$REDIS_PASSWORD_FILE") redis-cli ping; else redis-cli ping; fi']
       interval: 10s
       timeout: 5s
       retries: 5

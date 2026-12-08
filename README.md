@@ -35,7 +35,7 @@
 
 ## Quick Start (Docker Compose)
 
-Multi-arch images (`linux/amd64`, `linux/arm64`) are published to `ghcr.io/thealterra/dyslinks:latest` (and semver tags such as `:2.1.0`).
+Multi-arch images (`linux/amd64`, `linux/arm64`) are published to `ghcr.io/thealterra/dyslinks:latest` (and semver tags such as `:2.1.1`).
 
 ### 1. Download `docker-compose.yml` & create `.env`
 
@@ -48,7 +48,7 @@ JWT_SECRET=$(openssl rand -hex 32)
 EOF
 ```
 
-> Copy [`.example.env`](./.example.env) to `.env` for all options. Redis stacks require `REDIS_PASSWORD=...`, and PostgreSQL/MariaDB stacks also require `DB_PASSWORD=...` (MariaDB optionally supports a separate `DB_ROOT_PASSWORD`).
+> Copy [`.example.env`](./.example.env) to `.env` for all options. Redis stacks require `REDIS_PASSWORD=...`, PostgreSQL stacks require `DB_PASSWORD=...` (`.example.env` sets `DB_USER=postgres`; change `DB_USER` when using a dedicated role), and MariaDB stacks require `DB_PASSWORD=...`, `DB_ROOT_PASSWORD=...`, and `DB_USER=dyslinks` (instead of `postgres` from `.example.env`).
 
 ### 2. Start Dyslinks
 
@@ -128,6 +128,8 @@ Configured via environment variables or `.env`. Any variable also supports Docke
 | `DISALLOW_CUSTOM_DOMAINS` | Restrict adding/using personal custom domains to admins | `false` |
 | `ADMIN_BOOTSTRAP_SECRET` | Optional secret required on `/create-admin` to claim the initial admin account | `""` |
 | `TRUST_CF_HEADERS` | Trust Cloudflare `CF-IPCountry` header for visit analytics | `false` |
+| `NODE_APP_INSTANCE` | Cluster instance index (`0` runs scheduled background cleanup jobs) | `0` |
+| `SKIP_MIGRATIONS` | Skip `knex migrate:latest` on Docker container startup (for multi-replica rollouts) | `false` |
 
 <details>
 <summary><strong>Database &amp; Redis</strong></summary>

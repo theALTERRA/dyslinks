@@ -149,14 +149,46 @@ async function resetPasswordSetNewPassword(req, res) {
 }
 
 async function verifyChangeEmail(req, res) {
+  const changeEmailToken = req.params.changeEmailToken;
+  let token_pending = false;
+  let new_email = null;
+
+  if (changeEmailToken) {
+    const user = await query.user.find({
+      change_email_token: changeEmailToken,
+      change_email_expires: [">", utils.dateToUTC(new Date())],
+      banned: false,
+    });
+    if (user && user.change_email_address) {
+      token_pending = true;
+      new_email = user.change_email_address;
+    }
+  }
+
   res.render("verify_change_email", {
     title: "Verifying email",
+    ...(token_pending && { token_pending, change_email_token: changeEmailToken, new_email }),
   });
 }
 
 async function verify(req, res) {
+  const verificationToken = req.params.verificationToken;
+  let token_pending = false;
+
+  if (verificationToken) {
+    const user = await query.user.find({
+      verification_token: verificationToken,
+      verification_expires: [">", utils.dateToUTC(new Date())],
+      banned: false,
+    });
+    if (user) {
+      token_pending = true;
+    }
+  }
+
   res.render("verify", {
     title: "Verify",
+    ...(token_pending && { token_pending, verification_token: verificationToken }),
   });
 }
 

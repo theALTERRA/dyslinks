@@ -116,9 +116,11 @@ test("BullMQ queue and worker wire up, handle errors safely, and close cleanly w
     await state.workerFn({ data: state.addedJobs[0].data });
     assert.deepEqual(state.processedPayloads, [{ link: { id: 42 } }]);
 
-    // Failing enqueue must not produce an unhandled rejection
+    // Failing enqueue must fall back to inline processing without unhandled rejection
     state.failNextAdd = true;
     await assert.doesNotReject(() => visit.add({ link: { id: 99 } }));
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(state.processedPayloads, [{ link: { id: 42 } }, { link: { id: 99 } }]);
 
     // Graceful close must close both worker and queue
     await visit.close();
