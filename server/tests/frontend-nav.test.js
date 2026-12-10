@@ -146,6 +146,8 @@ function createElement({
       if (selector === "[data-action]") return Boolean(this.dataset && this.dataset.action);
       if (selector === "[data-action='toggle-edit-row']") return Boolean(this.dataset && this.dataset.action === "toggle-edit-row");
       if (selector === "button") return this.tagName === "BUTTON";
+      if (selector === "canvas") return this.tagName === "CANVAS";
+      if (selector === "img") return this.tagName === "IMG";
       if (selector === "a") return this.tagName === "A";
       if (selector === "nav") return this.tagName === "NAV";
       if (selector === "tr") return this.tagName === "TR";
@@ -1060,4 +1062,83 @@ test("handleQRCode guards against dialog close/mode change during lazy load and 
     fn({ target: closeBtn, currentTarget: envErr.doc, preventDefault() {}, stopPropagation() {} });
   }
   assert.equal(envErr.linkDialog.open, false);
+});
+
+test("handleQRCode draws centered dark D. brand logo with module-aligned cutout and square frame styles", async () => {
+  const env = loadMainScript();
+  const fillOps = [];
+  const canvas = createElement({ tagName: "canvas" });
+  canvas.width = 512;
+  canvas.height = 512;
+  canvas.style = {};
+  canvas.getContext = () => ({
+    fillStyle: "",
+    fillRect(x, y, w, h) {
+      fillOps.push({ fillStyle: this.fillStyle, x, y, w, h });
+    },
+  });
+  canvas.toDataURL = (mime) => {
+    assert.equal(mime, "image/png");
+    return "data:image/png;base64,MOCK_QR_WITH_LOGO";
+  };
+
+  const img = createElement({ tagName: "img" });
+  img.style = { display: "none" };
+  img.src = "";
+  img.alt = "";
+
+  const N = 29;
+  function MockQRCode(container) {
+    container.append(canvas, img);
+    this._oQRCode = {
+      getModuleCount: () => N,
+      isDark: () => true,
+    };
+  }
+  MockQRCode.CorrectLevel = { H: 2 };
+  env.context.QRCode = MockQRCode;
+
+  const qrTrigger = createElement({
+    tagName: "button",
+    dataset: { action: "open-qrcode", dialog: "link-dialog", url: "https://dysto.cc/speed" },
+  });
+
+  await env.context.handleQRCode(qrTrigger, "link-dialog");
+
+  // White background fill + modules (skipping 7x7 center cutout on 29x29) + 4 dark D rects + 1 purple dot
+  const quiet = 2;
+  const total = N + quiet * 2;
+  const scale = Math.floor(560 / total);
+  const expectedSize = total * scale;
+  assert.equal(canvas.width, expectedSize);
+  assert.equal(canvas.height, expectedSize);
+
+  const bgFill = fillOps[0];
+  assert.equal(bgFill.fillStyle, "#ffffff");
+  assert.equal(bgFill.w, expectedSize);
+  assert.equal(bgFill.h, expectedSize);
+
+  const dotFills = fillOps.filter((op) => op.fillStyle === "#8b5cf6");
+  assert.equal(dotFills.length, 1, "Expected purple logo dot rect");
+
+  // Confirm 4 dark D rects exist after the QR module fills (29*29 - 7*7 = 792 module rects)
+  const darkFills = fillOps.filter((op) => op.fillStyle === "#09090b");
+  assert.equal(darkFills.length, N * N - 7 * 7 + 4);
+
+  // Confirm logo dot and D stem sit centered inside the QR cutout
+  const dot = dotFills[0];
+  assert.equal(dot.w, dot.h);
+  assert.ok(dot.x > expectedSize * 0.45 && dot.x + dot.w < expectedSize * 0.65);
+  assert.ok(dot.y > expectedSize * 0.45 && dot.y + dot.h < expectedSize * 0.65);
+
+  // Confirm <img> was synced immediately with PNG data URL and accessible alt
+  assert.equal(img.src, "data:image/png;base64,MOCK_QR_WITH_LOGO");
+  assert.equal(img.alt, "QR code for dysto.cc/speed");
+  assert.equal(img.style.display, "block");
+  assert.equal(canvas.style.display, "none");
+
+  // Verify square QR preview frame CSS rules
+  const css = fs.readFileSync(path.join(__dirname, "..", "..", "static", "css", "styles.css"), "utf8");
+  assert.match(css, /dialog\.dialog\.qrcode\s+\.qr-frame\s*\{[^}]*aspect-ratio:\s*1/s);
+  assert.match(css, /dialog\.dialog\.qrcode\s+\.qr-frame\s*>\s*img,\s*dialog\.dialog\.qrcode\s+\.qr-frame\s*>\s*canvas\s*\{[^}]*inline-size:\s*100%/s);
 });

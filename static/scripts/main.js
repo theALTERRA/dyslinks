@@ -367,6 +367,98 @@ function loadQRCodeLib() {
 
 let qrRequestSeq = 0;
 
+// draw crisp integer-scaled QR code with a centered dark D. brand logo
+function drawQRBrandLogo(ctx, ox, oy, unit, darkColor, dotColor) {
+  ctx.fillStyle = darkColor;
+  ctx.fillRect(ox, oy, 2 * unit, 10 * unit);
+  ctx.fillRect(ox + 2 * unit, oy, 4 * unit, 2 * unit);
+  ctx.fillRect(ox + 2 * unit, oy + 8 * unit, 4 * unit, 2 * unit);
+  ctx.fillRect(ox + 6 * unit, oy + 2 * unit, 2 * unit, 6 * unit);
+
+  ctx.fillStyle = dotColor;
+  ctx.fillRect(ox + 8 * unit, oy + 8 * unit, 2 * unit, 2 * unit);
+}
+
+function renderQRCodeWithLogo(qr, qrFrame, altText) {
+  if (!qrFrame || typeof qrFrame.querySelector !== "function") return;
+  const canvas = qrFrame.querySelector("canvas");
+  const img = qrFrame.querySelector("img");
+  if (img && altText) {
+    img.alt = altText;
+  }
+  if (!canvas || typeof canvas.getContext !== "function") return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const qrDark = "#09090b";
+  const qrLight = "#ffffff";
+  const logoDot = "#8b5cf6";
+
+  const model = qr && qr._oQRCode;
+  if (model && typeof model.getModuleCount === "function" && typeof model.isDark === "function") {
+    const moduleCount = model.getModuleCount();
+    const quietZone = 2;
+    const totalModules = moduleCount + quietZone * 2;
+    const scale = Math.max(4, Math.floor(560 / totalModules));
+    const size = totalModules * scale;
+
+    // Odd module cutout centered on the odd QR matrix so no surrounding modules are clipped
+    let cutoutModules = moduleCount <= 21 ? 3 : Math.floor(moduleCount * 0.28);
+    if (cutoutModules % 2 === 0) cutoutModules -= 1;
+    const cutoutStart = (moduleCount - cutoutModules) / 2;
+    const cutoutEnd = cutoutStart + cutoutModules;
+
+    canvas.width = size;
+    canvas.height = size;
+
+    ctx.fillStyle = qrLight;
+    ctx.fillRect(0, 0, size, size);
+
+    ctx.fillStyle = qrDark;
+    for (let r = 0; r < moduleCount; r++) {
+      for (let c = 0; c < moduleCount; c++) {
+        if (r >= cutoutStart && r < cutoutEnd && c >= cutoutStart && c < cutoutEnd) continue;
+        if (model.isDark(r, c)) {
+          ctx.fillRect((c + quietZone) * scale, (r + quietZone) * scale, scale, scale);
+        }
+      }
+    }
+
+    const cutoutPx = cutoutModules * scale;
+    const unit = Math.max(1, Math.floor(cutoutPx / 14));
+    const glyphSize = unit * 10;
+    const ox = Math.round((size - glyphSize) / 2);
+    const oy = Math.round((size - glyphSize) / 2);
+    drawQRBrandLogo(ctx, ox, oy, unit, qrDark, logoDot);
+  } else {
+    const size = Math.min(canvas.width || 0, canvas.height || 0);
+    if (size <= 0) return;
+    const cutoutPx = Math.round(size * 0.26);
+    const cutoutPos = Math.round((size - cutoutPx) / 2);
+    ctx.fillStyle = qrLight;
+    ctx.fillRect(cutoutPos, cutoutPos, cutoutPx, cutoutPx);
+
+    const unit = Math.max(1, Math.floor(cutoutPx / 14));
+    const glyphSize = unit * 10;
+    const ox = Math.round((size - glyphSize) / 2);
+    const oy = Math.round((size - glyphSize) / 2);
+    drawQRBrandLogo(ctx, ox, oy, unit, qrDark, logoDot);
+  }
+
+  if (img && typeof canvas.toDataURL === "function") {
+    try {
+      const dataUrl = canvas.toDataURL("image/png");
+      if (dataUrl) {
+        img.src = dataUrl;
+        img.style.display = "block";
+        canvas.style.display = "none";
+      }
+    } catch (_) {
+      // Keep canvas visible if PNG export is unavailable
+    }
+  }
+}
+
 // show QR code in native modal dialog with header, link label, copy & close buttons
 async function handleQRCode(element, id) {
   const dialog = document.getElementById(id);
@@ -462,14 +554,15 @@ async function handleQRCode(element, id) {
   dialog.removeAttribute("aria-label");
 
   try {
-    new QRCode(qrFrame, {
+    const qr = new QRCode(qrFrame, {
       text: targetUrl,
-      width: 192,
-      height: 192,
+      width: 512,
+      height: 512,
       colorDark: "#09090b",
       colorLight: "#ffffff",
       correctLevel: QRCode.CorrectLevel.H
     });
+    renderQRCodeWithLogo(qr, qrFrame, "QR code for " + (displayUrl || targetUrl));
   } catch (_) {
     const qrErr = document.createElement("p");
     qrErr.className = "error";
