@@ -671,10 +671,17 @@ function abortPendingDialogRequest(dialog) {
   if (dialog.dataset && dialog.dataset.htmxPending === "1") {
     const abortTarget = dialog.__dyslinksPendingElt
       || (dialog.querySelector ? dialog.querySelector(".content-wrapper") : null);
-    if (abortTarget && typeof htmx !== "undefined" && htmx.trigger) {
-      htmx.trigger(abortTarget, "htmx:abort");
-    } else if (dialog.__dyslinksPendingXhr && typeof dialog.__dyslinksPendingXhr.abort === "function") {
-      dialog.__dyslinksPendingXhr.abort();
+    const pendingXhr = dialog.__dyslinksPendingXhr;
+    if (typeof htmx !== "undefined" && htmx.trigger) {
+      if (abortTarget) {
+        htmx.trigger(abortTarget, "htmx:abort");
+      }
+      if (dialog !== abortTarget) {
+        htmx.trigger(dialog, "htmx:abort");
+      }
+    }
+    if (pendingXhr && typeof pendingXhr.abort === "function" && pendingXhr.readyState !== 0 && pendingXhr.readyState !== 4) {
+      pendingXhr.abort();
     }
   }
   dialog.__dyslinksPendingElt = null;
@@ -687,6 +694,9 @@ function cleanupDialog(dialog) {
   bumpDialogSeq(dialog);
   if (dialog.dataset) {
     delete dialog.dataset.htmxPending;
+  }
+  if ("returnValue" in dialog) {
+    dialog.returnValue = "";
   }
   Array.from(dialog.classList).forEach(function (cls) {
     if (cls !== "dialog") dialog.classList.remove(cls);
@@ -1642,6 +1652,14 @@ function clearAllLinkFilters() {
   htmx.trigger("body", "reloadMainTable");
 }
 
+// Open modal dialogs in capture phase so openDialog() clears stale content and bumps
+// dialogSeq BEFORE HTMX's target-phase click listener starts the dialog's request.
+document.addEventListener("click", function (event) {
+  const el = event.target && event.target.closest ? event.target.closest("[data-action]") : null;
+  if (!el || el.disabled || !el.dataset || el.dataset.action !== "open-dialog") return;
+  if (el.dataset.dialog) openDialog(el.dataset.dialog);
+}, true);
+
 document.addEventListener("click", function (event) {
   const el = event.target && event.target.closest ? event.target.closest("[data-action]") : null;
   if (!el) return;
@@ -1649,8 +1667,6 @@ document.addEventListener("click", function (event) {
 
   if (action === "copy-link") {
     handleShortURLCopyLink(el);
-  } else if (action === "open-dialog") {
-    if (el.dataset.dialog) openDialog(el.dataset.dialog);
   } else if (action === "close-dialog") {
     const ownDialog = el.closest ? el.closest("dialog.dialog, .dialog") : null;
     closeDialog(ownDialog);

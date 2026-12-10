@@ -227,7 +227,7 @@ function createElement({
 }
 
 function loadMainScript(options = {}) {
-  const listeners = { document: {}, body: {}, window: {} };
+  const listeners = { document: {}, documentCapture: {}, documentBubble: {}, body: {}, window: {} };
   const htmxTriggers = [];
   const htmxAjaxCalls = [];
 
@@ -373,8 +373,14 @@ function loadMainScript(options = {}) {
         ariaNotified.push(msg);
       },
     } : {}),
-    addEventListener(type, fn) {
+    addEventListener(type, fn, opts) {
       (listeners.document[type] ||= []).push(fn);
+      const isCapture = opts === true || Boolean(opts && typeof opts === "object" && opts.capture);
+      if (isCapture) {
+        (listeners.documentCapture[type] ||= []).push(fn);
+      } else {
+        (listeners.documentBubble[type] ||= []).push(fn);
+      }
     },
     getElementById(id) {
       return byId[id] || null;
@@ -1141,4 +1147,102 @@ test("handleQRCode draws centered dark D. brand logo with module-aligned cutout 
   const css = fs.readFileSync(path.join(__dirname, "..", "..", "static", "css", "styles.css"), "utf8");
   assert.match(css, /dialog\.dialog\.qrcode\s+\.qr-frame\s*\{[^}]*aspect-ratio:\s*1/s);
   assert.match(css, /dialog\.dialog\.qrcode\s+\.qr-frame\s*>\s*img,\s*dialog\.dialog\.qrcode\s+\.qr-frame\s*>\s*canvas\s*\{[^}]*inline-size:\s*100%/s);
+});
+
+test("open-dialog runs in capture phase before HTMX target click so dialog requests are not aborted or dropped", () => {
+  const adminDialogWrapper = createElement({ tagName: "div", classes: ["content-wrapper"] });
+  const adminDialog = createElement({
+    tagName: "dialog",
+    id: "admin-table-dialog",
+    classes: ["dialog"],
+    attrs: { closedby: "any" },
+    children: [adminDialogWrapper],
+  });
+  adminDialog.returnValue = "stale";
+
+  const env = loadMainScript({
+    extraById: { "admin-table-dialog": adminDialog },
+  });
+
+  // Seed stale content from a prior dialog view
+  adminDialogWrapper.replaceChildren(createElement({ tagName: "p", textContent: "Previous content" }));
+
+  const createUserBtn = createElement({
+    tagName: "button",
+    dataset: { action: "open-dialog", dialog: "admin-table-dialog" },
+    attrs: { "hx-get": "/create-user", "hx-sync": "#admin-table-dialog:replace" },
+  });
+  const btnIconSpan = createElement({ tagName: "span", parentNode: createUserBtn });
+
+  const clickEvt = { target: btnIconSpan, currentTarget: env.doc, preventDefault() {}, stopPropagation() {} };
+
+  // Phase 1 (Capture): document capture listeners run BEFORE HTMX target listener on <button>
+  assert.ok((env.listeners.documentCapture.click || []).length >= 1, "Expected capture-phase click listener for open-dialog");
+  for (const fn of env.listeners.documentCapture.click || []) fn(clickEvt);
+
+  assert.equal(adminDialog.open, true);
+  assert.equal(adminDialogWrapper.children.length, 0);
+  const openedSeq = adminDialog.dataset.dialogSeq;
+  assert.ok(openedSeq, "Expected dialogSeq to be bumped in capture phase");
+
+  // Phase 2 (Target / HTMX): HTMX starts GET /create-user and fires htmx:beforeRequest
+  let xhrAborted = false;
+  const xhr = { readyState: 1, abort() { xhrAborted = true; } };
+  for (const fn of env.listeners.body["htmx:beforeRequest"] || []) {
+    fn({ target: createUserBtn, detail: { elt: createUserBtn, target: adminDialogWrapper, xhr } });
+  }
+  assert.equal(xhr.__dyslinksDialogSeq, openedSeq);
+  assert.equal(adminDialog.dataset.htmxPending, "1");
+
+  // Phase 3 (Bubble): document bubble listeners run AFTER HTMX; must NOT reopen, abort, or bump dialogSeq
+  for (const fn of env.listeners.documentBubble.click || []) fn(clickEvt);
+
+  assert.equal(xhrAborted, false);
+  assert.equal(env.htmxTriggers.some((t) => t.eventName === "htmx:abort"), false);
+  assert.equal(adminDialog.dataset.dialogSeq, openedSeq);
+
+  // Response arrives: htmx:beforeSwap must allow swap and htmx:afterRequest clears htmxPending
+  const swapEvt = { target: adminDialogWrapper, detail: { target: adminDialogWrapper, xhr, shouldSwap: true } };
+  for (const fn of env.listeners.body["htmx:beforeSwap"] || []) fn(swapEvt);
+  assert.equal(swapEvt.detail.shouldSwap, true);
+
+  for (const fn of env.listeners.body["htmx:afterRequest"] || []) {
+    fn({ target: createUserBtn, detail: { xhr, successful: true } });
+  }
+  assert.equal(adminDialog.dataset.htmxPending, undefined);
+
+  // Closing the dialog while a second request is in flight aborts trigger + sync dialog, resets returnValue, and blocks late swap
+  const addDomainBtn = createElement({
+    tagName: "button",
+    dataset: { action: "open-dialog", dialog: "admin-table-dialog" },
+    attrs: { "hx-get": "/add-domain", "hx-sync": "#admin-table-dialog:replace" },
+  });
+  let xhr2Aborted = false;
+  const xhr2 = { readyState: 1, abort() { xhr2Aborted = true; } };
+  for (const fn of env.listeners.body["htmx:beforeRequest"] || []) {
+    fn({ target: addDomainBtn, detail: { elt: addDomainBtn, target: adminDialogWrapper, xhr: xhr2 } });
+  }
+
+  adminDialog.close();
+  for (const fn of env.listeners.document.close || []) fn({ target: adminDialog });
+
+  assert.equal(adminDialog.returnValue, "");
+  assert.equal(env.htmxTriggers.some((t) => t.target === addDomainBtn && t.eventName === "htmx:abort"), true);
+  assert.equal(env.htmxTriggers.some((t) => t.target === adminDialog && t.eventName === "htmx:abort"), true);
+  assert.equal(xhr2Aborted, true);
+
+  const lateSwapEvt = { target: adminDialogWrapper, detail: { target: adminDialogWrapper, xhr: xhr2, shouldSwap: true } };
+  for (const fn of env.listeners.body["htmx:beforeSwap"] || []) fn(lateSwapEvt);
+  assert.equal(lateSwapEvt.detail.shouldSwap, false);
+
+  // Disabled open-dialog button must not open the dialog
+  const disabledBtn = createElement({
+    tagName: "button",
+    disabled: true,
+    dataset: { action: "open-dialog", dialog: "admin-table-dialog" },
+  });
+  for (const fn of env.listeners.documentCapture.click || []) {
+    fn({ target: disabledBtn, currentTarget: env.doc, preventDefault() {}, stopPropagation() {} });
+  }
+  assert.equal(adminDialog.open, false);
 });
