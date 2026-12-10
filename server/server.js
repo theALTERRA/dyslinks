@@ -10,7 +10,6 @@ const path = require("node:path");
 
 const helpers = require("./handlers/helpers.handler");
 const renders = require("./handlers/renders.handler");
-const asyncHandler = require("./utils/asyncHandler");
 const locals = require("./handlers/locals.handler");
 const links = require("./handlers/links.handler");
 const auth = require("./handlers/auth.handler");
@@ -41,8 +40,8 @@ if (/^\d+$/.test(trustProxy) && trustProxy !== "0") {
   app.set("trust proxy", env.TRUST_PROXY);
 }
 
-const isLocalDefaultDomain = utils.isLocalDomain(env.DEFAULT_DOMAIN);
-const defaultHostNormalized = utils.normalizeHostname(env.DEFAULT_DOMAIN);
+const isLocalDefaultDomain = utils.IS_LOCAL_DEFAULT_DOMAIN;
+const defaultHostNormalized = utils.DEFAULT_HOST;
 
 const baseCspDirectives = {
   defaultSrc: ["'self'"],
@@ -94,11 +93,20 @@ app.use((req, res, next) => {
   return defaultHelmet(req, res, next);
 });
 app.use(cookieParser());
-app.use(express.json({ limit: "100kb" }));
-app.use(express.urlencoded({ extended: true, limit: "100kb" }));
+const jsonParser = express.json({ limit: "100kb" });
+const urlencodedParser = express.urlencoded({ extended: true, limit: "100kb" });
 app.use((req, res, next) => {
-  if (req.body === undefined) req.body = {};
-  next();
+  if (req.method === "GET" || req.method === "HEAD") {
+    return next();
+  }
+  jsonParser(req, res, (err) => {
+    if (err) return next(err);
+    urlencodedParser(req, res, (err2) => {
+      if (err2) return next(err2);
+      if (req.body === undefined) req.body = {};
+      next();
+    });
+  });
 });
 
 // use cookie sessions only when OIDC is enabled
@@ -132,11 +140,27 @@ if (env.OIDC_ENABLED) {
 }
 
 // serve static
+const immutableStaticOpts = { maxAge: "1y", immutable: true };
+const versionedStaticDirs = {
+  "/css": express.static("static/css", immutableStaticOpts),
+  "/scripts": express.static("static/scripts", immutableStaticOpts),
+  "/libs": express.static("static/libs", immutableStaticOpts),
+  "/images": express.static("static/images", immutableStaticOpts),
+};
 app.use("/images", express.static("custom/images"));
 app.use("/css", express.static("custom/css", { extensions: ["css"] }));
-app.use("/fonts", express.static("static/fonts", { maxAge: "1y", immutable: true }));
-app.use(express.static("static"));
+app.use("/fonts", express.static("static/fonts", immutableStaticOpts));
+for (const [mountPath, staticMiddleware] of Object.entries(versionedStaticDirs)) {
+  app.use(mountPath, (req, res, next) => {
+    if (req.query.v) {
+      return staticMiddleware(req, res, next);
+    }
+    return next();
+  });
+}
+app.use(express.static("static", { maxAge: "1h" }));
 
+locals.initAppLocals(app);
 app.use(passport.initialize());
 app.use(locals.isHTML);
 app.use(locals.config);
@@ -151,7 +175,7 @@ app.set("views", [
 utils.registerHandlebarsHelpers();
 
 // if is custom domain, redirect to the set homepage
-app.use(asyncHandler(links.redirectCustomDomainHomepage));
+app.use(links.redirectCustomDomainHomepage);
 
 // render html pages
 app.use("/", routes.render);
@@ -173,10 +197,10 @@ function rateLimitBasicAuthRedirect(req, res, next) {
   }
   return next();
 }
-app.get("/:id", rateLimitBasicAuthRedirect, asyncHandler(links.redirect));
+app.get("/:id", rateLimitBasicAuthRedirect, links.redirect);
 
 // 404 pages that don't exist
-app.get("/{*splat}", asyncHandler(auth.jwtLooseHeader), renders.notFound);
+app.get("/{*splat}", auth.jwtLooseHeader, renders.notFound);
 
 // handle errors coming from above routes
 app.use(helpers.error);

@@ -50,12 +50,12 @@ async function add(params, { incrementLink = false } = {}) {
           const countries = typeof visit.countries === "string" ? JSON.parse(visit.countries) : (visit.countries || {});
           const referrers = typeof visit.referrers === "string" ? JSON.parse(visit.referrers) : (visit.referrers || {});
           const referrerKey =
-            Object.prototype.hasOwnProperty.call(referrers, data.referrer) ||
+            Object.hasOwn(referrers, data.referrer) ||
             Object.keys(referrers).length < MAX_REFERRER_KEYS
               ? data.referrer
               : "other";
-          const currentCountryCount = Object.prototype.hasOwnProperty.call(countries, data.country) ? countries[data.country] : 0;
-          const currentReferrerCount = Object.prototype.hasOwnProperty.call(referrers, referrerKey) ? referrers[referrerKey] : 0;
+          const currentCountryCount = Object.hasOwn(countries, data.country) ? countries[data.country] : 0;
+          const currentReferrerCount = Object.hasOwn(referrers, referrerKey) ? referrers[referrerKey] : 0;
           await trx("visits")
             .where({ id: visit.id })
             .increment(`br_${browser}`, 1)
@@ -98,7 +98,7 @@ async function add(params, { incrementLink = false } = {}) {
   }
 }
 
-async function find(match, total) {
+async function find(match) {
   const isPureLinkLookup =
     match &&
     typeof match === "object" &&
@@ -141,61 +141,64 @@ async function find(match, total) {
     .where("created_at", ">=", utils.dateToUTC(subMonths(now, 12)))
     .stream();
 
-  const periods = utils.getStatsPeriods(now);
+  const periods = utils.getStatsPeriods(now).map(([type, fromDate]) => [
+    type,
+    fromDate,
+    utils.getDifferenceFunction(type),
+  ]);
 
   for await (const visit of visitsStream) {
-    periods.forEach(([type, fromDate]) => {
-      const isIncluded = isAfter(utils.parseDatetime(visit.created_at), fromDate);
-      if (!isIncluded) return;
-      const diffFunction = utils.getDifferenceFunction(type);
-      const diff = diffFunction(now, utils.parseDatetime(visit.created_at));
+    const createdAt = utils.parseDatetime(visit.created_at);
+    const countriesObj = typeof visit.countries === "string" ? JSON.parse(visit.countries) : visit.countries;
+    const referrersObj = typeof visit.referrers === "string" ? JSON.parse(visit.referrers) : visit.referrers;
+    const countryEntries = countriesObj
+      ? Object.entries(countriesObj).filter(([country]) => !utils.isUnsafeObjectKey(country))
+      : [];
+    const referrerEntries = referrersObj
+      ? Object.entries(referrersObj).filter(([referrer]) => !utils.isUnsafeObjectKey(referrer))
+      : [];
+
+    // Periods are ordered narrowest -> widest (lastDay ⊂ lastWeek ⊂ lastMonth ⊂ lastYear),
+    // so once a row falls inside a period it is included in all subsequent wider periods.
+    let included = false;
+    for (const [type, fromDate, diffFunction] of periods) {
+      if (!included && !isAfter(createdAt, fromDate)) continue;
+      included = true;
+
+      const diff = diffFunction(now, createdAt);
       const clampedDiff = diff < 0 ? 0 : diff;
-      const index = stats[type].views.length - clampedDiff - 1;
-      const period = stats[type].stats;
-      const countries = typeof visit.countries === "string" ? JSON.parse(visit.countries) : visit.countries;
-      const referrers = typeof visit.referrers === "string" ? JSON.parse(visit.referrers) : visit.referrers;
-      stats[type].stats = {
-        browser: {
-          chrome: period.browser.chrome + visit.br_chrome,
-          edge: period.browser.edge + visit.br_edge,
-          firefox: period.browser.firefox + visit.br_firefox,
-          ie: period.browser.ie + visit.br_ie,
-          opera: period.browser.opera + visit.br_opera,
-          other: period.browser.other + visit.br_other,
-          safari: period.browser.safari + visit.br_safari
-        },
-        os: {
-          android: period.os.android + visit.os_android,
-          ios: period.os.ios + visit.os_ios,
-          linux: period.os.linux + visit.os_linux,
-          macos: period.os.macos + visit.os_macos,
-          other: period.os.other + visit.os_other,
-          windows: period.os.windows + visit.os_windows
-        },
-        country: Object.entries(countries || {}).reduce(
-          (obj, [country, count]) => {
-            if (!utils.isUnsafeObjectKey(country)) {
-              obj[country] = (obj[country] || 0) + count;
-            }
-            return obj;
-          },
-          Object.assign(Object.create(null), period.country)
-        ),
-        referrer: Object.entries(referrers || {}).reduce(
-          (obj, [referrer, count]) => {
-            if (!utils.isUnsafeObjectKey(referrer)) {
-              obj[referrer] = (obj[referrer] || 0) + count;
-            }
-            return obj;
-          },
-          Object.assign(Object.create(null), period.referrer)
-        )
-      };
-      if (index >= 0 && index < stats[type].views.length) {
-        stats[type].views[index] += visit.total;
+      const bucket = stats[type];
+      const index = bucket.views.length - clampedDiff - 1;
+      const periodStats = bucket.stats;
+
+      periodStats.browser.chrome += visit.br_chrome;
+      periodStats.browser.edge += visit.br_edge;
+      periodStats.browser.firefox += visit.br_firefox;
+      periodStats.browser.ie += visit.br_ie;
+      periodStats.browser.opera += visit.br_opera;
+      periodStats.browser.other += visit.br_other;
+      periodStats.browser.safari += visit.br_safari;
+
+      periodStats.os.android += visit.os_android;
+      periodStats.os.ios += visit.os_ios;
+      periodStats.os.linux += visit.os_linux;
+      periodStats.os.macos += visit.os_macos;
+      periodStats.os.other += visit.os_other;
+      periodStats.os.windows += visit.os_windows;
+
+      for (const [country, count] of countryEntries) {
+        periodStats.country[country] = (periodStats.country[country] || 0) + count;
       }
-      stats[type].total += visit.total;
-    });
+
+      for (const [referrer, count] of referrerEntries) {
+        periodStats.referrer[referrer] = (periodStats.referrer[referrer] || 0) + count;
+      }
+
+      if (index >= 0 && index < bucket.views.length) {
+        bucket.views[index] += visit.total;
+      }
+      bucket.total += visit.total;
+    }
   }
 
   const response = {

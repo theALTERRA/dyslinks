@@ -7,9 +7,6 @@ const query = require("./queries");
 const env = require("./env");
 const utils = require("./utils");
 
-// Precomputed cost-12 bcrypt hash for constant-time dummy comparisons on missing accounts
-const DUMMY_BCRYPT_HASH = bcrypt.hashSync("dyslinks-timing-dummy-password", 12);
-
 const BASIC_EMAIL_REGEX = /^[^\s@<>'"`]+@[^\s@<>'"`]+\.[^\s@<>'"`]+$/;
 
 const jwtOptions = {
@@ -51,7 +48,7 @@ if (!env.DISALLOW_LOGIN_FORM) {
         const normalizedEmail = String(email).trim().toLowerCase();
         const user = await query.user.find({ email: normalizedEmail });
         if (!user) {
-          await bcrypt.compare(password, DUMMY_BCRYPT_HASH);
+          await bcrypt.compare(password, utils.DUMMY_BCRYPT_HASH);
           return done(null, false);
         }
         const isMatch = await bcrypt.compare(password, user.password);

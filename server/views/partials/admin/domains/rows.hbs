@@ -1,0 +1,7 @@
+<table>
+  {{> admin/domains/tbody}}
+</table>
+<input id="total" name="total" type="hidden" value="{{total}}" />
+<p id="category-total">
+  Total domains: <b>{{#if total includeZero=true}}{{total_formatted}}{{else}}-{{/if}}</b>
+</p>

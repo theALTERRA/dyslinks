@@ -26,31 +26,32 @@ function viewTemplate(template) {
   }
 }
 
-function config(req, res, next) {
-  const defaultDomain = env.DEFAULT_DOMAIN.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
-  const defaultHost = utils.normalizeHostname(defaultDomain);
-  const { host: reqHost } = utils.normalizeHostHeader(req.headers.host, defaultDomain);
-  const isCustomDomain = !!reqHost && reqHost !== defaultHost;
-  const siteOrigin = `${env.isDev || utils.isLocalDomain(defaultDomain) ? "http://" : "https://"}${defaultDomain}`;
+const SITE_ORIGIN = utils.getSiteURL();
 
-  res.locals.default_domain = defaultDomain;
-  res.locals.site_origin = siteOrigin;
-  res.locals.site_url = isCustomDomain ? siteOrigin : "";
-  res.locals.site_name = env.SITE_NAME;
-  res.locals.contact_email = env.CONTACT_EMAIL;
-  res.locals.server_ip_address = env.SERVER_IP_ADDRESS;
-  res.locals.server_cname_address = env.SERVER_CNAME_ADDRESS;
-  res.locals.disallow_registration = env.DISALLOW_REGISTRATION;
-  res.locals.disallow_login_form = env.DISALLOW_LOGIN_FORM;
-  res.locals.disallow_custom_domains = env.DISALLOW_CUSTOM_DOMAINS;
-  res.locals.login_disabled = env.DISALLOW_LOGIN_FORM && !env.OIDC_ENABLED;
-  res.locals.oidc_enabled = env.OIDC_ENABLED;
-  res.locals.oidc_button_text = env.OIDC_BUTTON_TEXT;
-  res.locals.mail_enabled = env.MAIL_ENABLED;
-  res.locals.report_email = env.REPORT_EMAIL;
-  res.locals.admin_bootstrap_required = !!env.ADMIN_BOOTSTRAP_SECRET;
-  res.locals.custom_styles = utils.getCustomCSSFileNames();
-  res.locals.app_version = pkg.version;
+function initAppLocals(app) {
+  app.locals.default_domain = utils.DEFAULT_DOMAIN_CLEAN;
+  app.locals.site_origin = SITE_ORIGIN;
+  app.locals.site_name = env.SITE_NAME;
+  app.locals.contact_email = env.CONTACT_EMAIL;
+  app.locals.server_ip_address = env.SERVER_IP_ADDRESS;
+  app.locals.server_cname_address = env.SERVER_CNAME_ADDRESS;
+  app.locals.disallow_registration = env.DISALLOW_REGISTRATION;
+  app.locals.disallow_login_form = env.DISALLOW_LOGIN_FORM;
+  app.locals.disallow_custom_domains = env.DISALLOW_CUSTOM_DOMAINS;
+  app.locals.login_disabled = env.DISALLOW_LOGIN_FORM && !env.OIDC_ENABLED;
+  app.locals.oidc_enabled = env.OIDC_ENABLED;
+  app.locals.oidc_button_text = env.OIDC_BUTTON_TEXT;
+  app.locals.mail_enabled = env.MAIL_ENABLED;
+  app.locals.report_email = env.REPORT_EMAIL;
+  app.locals.admin_bootstrap_required = !!env.ADMIN_BOOTSTRAP_SECRET;
+  app.locals.custom_styles = utils.getCustomCSSFileNames();
+  app.locals.app_version = pkg.version;
+}
+
+function config(req, res, next) {
+  const { host: reqHost } = utils.normalizeHostHeader(req.headers.host);
+  const isCustomDomain = !!reqHost && reqHost !== utils.DEFAULT_HOST;
+  res.locals.site_url = isCustomDomain ? SITE_ORIGIN : "";
   next();
 }
 
@@ -59,7 +60,71 @@ function resolveUserDefaultDomain(user, availableDomains) {
     const matched = availableDomains.find(d => d.id === user.default_domain_id);
     if (matched) return matched.address;
   }
-  return env.DEFAULT_DOMAIN.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  return utils.DEFAULT_DOMAIN_CLEAN;
+}
+
+function buildFilterDomains(availableDomains, usedDomains) {
+  const filterDomainsMap = new Map();
+  [...availableDomains, ...usedDomains].forEach(d => {
+    if (!d?.address) return;
+    const key = String(d.address).toLowerCase();
+    if (key === utils.DEFAULT_HOST) return;
+    if (!filterDomainsMap.has(key)) {
+      filterDomainsMap.set(key, d.address);
+    }
+  });
+  return Array.from(filterDomainsMap.values()).sort((a, b) =>
+    a.localeCompare(b, undefined, { sensitivity: "base" })
+  );
+}
+
+function userBasic(req, res, next) {
+  res.locals.user = utils.sanitize.user_view(req.user);
+  next();
+}
+
+async function userHome(req, res, next) {
+  const user = req.user;
+  res.locals.user = utils.sanitize.user_view(user);
+  if (user) {
+    const canUseCustomDomains = !env.DISALLOW_CUSTOM_DOMAINS || utils.isAdmin(user);
+    const [availableDomains, usedDomains] = await Promise.all([
+      query.domain.getForUser(user.id, { includeOwn: canUseCustomDomains }),
+      query.domain.getUsedByUser(user.id)
+    ]);
+    res.locals.can_use_custom_domains = canUseCustomDomains;
+    res.locals.shortener_domains = availableDomains.map(utils.sanitize.domain);
+    res.locals.filter_domains = buildFilterDomains(availableDomains, usedDomains);
+    res.locals.user_default_domain = resolveUserDefaultDomain(user, availableDomains);
+  } else {
+    res.locals.can_use_custom_domains = false;
+    res.locals.shortener_domains = null;
+    res.locals.filter_domains = null;
+    res.locals.user_default_domain = utils.DEFAULT_DOMAIN_CLEAN;
+  }
+  next();
+}
+
+async function userSettings(req, res, next) {
+  const user = req.user;
+  res.locals.user = utils.sanitize.user_view(user);
+  if (user) {
+    const canUseCustomDomains = !env.DISALLOW_CUSTOM_DOMAINS || utils.isAdmin(user);
+    const [ownDomains, availableDomains] = await Promise.all([
+      canUseCustomDomains ? query.domain.get({ user_id: user.id }) : Promise.resolve([]),
+      query.domain.getForUser(user.id, { includeOwn: canUseCustomDomains })
+    ]);
+    res.locals.can_use_custom_domains = canUseCustomDomains;
+    res.locals.domains = ownDomains.map(utils.sanitize.domain);
+    res.locals.shortener_domains = availableDomains.map(utils.sanitize.domain);
+    res.locals.user_default_domain = resolveUserDefaultDomain(user, availableDomains);
+  } else {
+    res.locals.can_use_custom_domains = false;
+    res.locals.domains = null;
+    res.locals.shortener_domains = null;
+    res.locals.user_default_domain = utils.DEFAULT_DOMAIN_CLEAN;
+  }
+  next();
 }
 
 async function user(req, res, next) {
@@ -72,29 +137,17 @@ async function user(req, res, next) {
       query.domain.getForUser(user.id, { includeOwn: canUseCustomDomains }),
       query.domain.getUsedByUser(user.id)
     ]);
-    const defaultDomainLower = utils.normalizeHostname(env.DEFAULT_DOMAIN);
-    const filterDomainsMap = new Map();
-    [...availableDomains, ...usedDomains].forEach(d => {
-      if (!d?.address) return;
-      const key = String(d.address).toLowerCase();
-      if (key === defaultDomainLower) return;
-      if (!filterDomainsMap.has(key)) {
-        filterDomainsMap.set(key, d.address);
-      }
-    });
     res.locals.can_use_custom_domains = canUseCustomDomains;
     res.locals.domains = ownDomains.map(utils.sanitize.domain);
     res.locals.shortener_domains = availableDomains.map(utils.sanitize.domain);
-    res.locals.filter_domains = Array.from(filterDomainsMap.values()).sort((a, b) =>
-      a.localeCompare(b, undefined, { sensitivity: "base" })
-    );
+    res.locals.filter_domains = buildFilterDomains(availableDomains, usedDomains);
     res.locals.user_default_domain = resolveUserDefaultDomain(user, availableDomains);
   } else {
     res.locals.can_use_custom_domains = false;
     res.locals.domains = null;
     res.locals.shortener_domains = null;
     res.locals.filter_domains = null;
-    res.locals.user_default_domain = env.DEFAULT_DOMAIN.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+    res.locals.user_default_domain = utils.DEFAULT_DOMAIN_CLEAN;
   }
   next();
 }
@@ -146,11 +199,15 @@ module.exports = {
   config,
   createLink,
   editLink,
+  initAppLocals,
   isHTML,
   newPassword,
   noLayout,
   protected,
   resolveUserDefaultDomain,
   user,
+  userBasic,
+  userHome,
+  userSettings,
   viewTemplate,
 }

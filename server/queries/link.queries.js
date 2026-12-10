@@ -1,3 +1,4 @@
+const { isPlainScalarMatch, matchesCachedRecord, parsePositiveInt32 } = require("./helpers");
 const bcrypt = require("bcryptjs");
 
 const knexUtils = require("../utils/knex");
@@ -53,37 +54,6 @@ function normalizeMatch(match) {
   return newMatch;
 }
 
-function isPlainScalarMatch(match) {
-  if (!match || typeof match !== "object") return false;
-  return Object.entries(match).every(([k, v]) => {
-    if (k.includes(".")) return false;
-    if (v === undefined) return false;
-    if (v === null) return true;
-    return typeof v === "string" || typeof v === "number" || typeof v === "boolean";
-  });
-}
-
-function matchesCachedRecord(cached, match) {
-  return Object.entries(match).every(([k, v]) => {
-    if (typeof v === "boolean") return Boolean(cached[k]) === v;
-    if (v === null) return cached[k] === null || cached[k] === undefined;
-    if (typeof v === "number") {
-      return cached[k] !== null && cached[k] !== undefined && Number(cached[k]) === v;
-    }
-    if (typeof cached[k] === "number" && typeof v === "string" && v !== "") {
-      return Number(v) === cached[k];
-    }
-    return cached[k] === v;
-  });
-}
-
-function parsePositiveInt32(value) {
-  const trimmed = String(value).trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const parsed = Number(trimmed);
-  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 2_147_483_647 ? parsed : null;
-}
-
 function applyMatch(query, match) {
   const normalizedMatch = normalizeMatch(match);
   Object.entries(normalizedMatch).forEach(([key, value]) => {
@@ -98,27 +68,27 @@ function applyMatch(query, match) {
 }
 
 function applyDomainFilter(query, domain) {
-  if (!domain) return;
+  if (!domain) return false;
   const normalized = String(domain).trim().toLowerCase();
-  if (!normalized) return;
+  if (!normalized) return false;
 
   if (utils.normalizeHostname(normalized) === utils.normalizeHostname(env.DEFAULT_DOMAIN)) {
     query.whereNull("links.domain_id");
-  } else {
-    query.andWhereRaw("LOWER(domains.address) = ?", [normalized]);
+    return false;
   }
+
+  query.andWhereRaw("LOWER(domains.address) = ?", [normalized]);
+  return true;
 }
 
-function applyUserLinkFilters(query, match, params) {
+function applyUserLinkFilters(query, match, params, { alwaysJoinDomains = true } = {}) {
   applyMatch(query, match);
 
   if (Array.isArray(params?.uuids)) {
     query.whereIn("links.uuid", params.uuids);
   }
 
-  if (params?.domain) {
-    applyDomainFilter(query, params.domain);
-  }
+  const usedDomainTable = params?.domain ? applyDomainFilter(query, params.domain) : false;
 
   if (params?.search) {
     knexUtils.whereLikeEscaped(
@@ -128,13 +98,20 @@ function applyUserLinkFilters(query, match, params) {
     );
   }
 
-  query.leftJoin("domains", "links.domain_id", "domains.id");
+  if (
+    alwaysJoinDomains ||
+    usedDomainTable ||
+    Boolean(params?.search) ||
+    Object.keys(normalizeMatch(match)).some((k) => k.startsWith("domains."))
+  ) {
+    query.leftJoin("domains", "links.domain_id", "domains.id");
+  }
 }
 
 async function total(match, params) {
   const query = knex("links");
 
-  applyUserLinkFilters(query, match, params);
+  applyUserLinkFilters(query, match, params, { alwaysJoinDomains: false });
   query.count("* as count");
   
   const [{ count }] = await query;
@@ -146,10 +123,15 @@ async function totalAdmin(match, params) {
   const query = knex("links");
 
   applyMatch(query, match);
-  
+
+  const normalizedKeys = Object.keys(normalizeMatch(match));
+  let needsUsersJoin = normalizedKeys.some((k) => k.startsWith("users."));
+  let needsDomainsJoin = normalizedKeys.some((k) => k.startsWith("domains."));
+
   if (params?.user) {
     const parsedUserId = parsePositiveInt32(params.user);
     if (parsedUserId === null) {
+      needsUsersJoin = true;
       knexUtils.whereLikeEscaped(query, "users.email", params.user);
     } else {
       query.andWhere("links.user_id", parsedUserId);
@@ -165,11 +147,16 @@ async function totalAdmin(match, params) {
   }
 
   if (params?.domain) {
+    needsDomainsJoin = true;
     knexUtils.whereLikeEscaped(query, "domains.address", params.domain);
   }
-  
-  query.leftJoin("domains", "links.domain_id", "domains.id");
-  query.leftJoin("users", "links.user_id", "users.id");
+
+  if (needsDomainsJoin) {
+    query.leftJoin("domains", "links.domain_id", "domains.id");
+  }
+  if (needsUsersJoin) {
+    query.leftJoin("users", "links.user_id", "users.id");
+  }
   query.count("* as count");
 
   const [{ count }] = await query;

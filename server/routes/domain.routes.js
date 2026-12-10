@@ -3,7 +3,6 @@ const { Router } = require("express");
 const validators = require("../handlers/validators.handler");
 const helpers = require("../handlers/helpers.handler");
 const domains = require("../handlers/domains.handler");
-const asyncHandler = require("../utils/asyncHandler");
 const locals = require("../handlers/locals.handler");
 const auth = require("../handlers/auth.handler");
 
@@ -12,78 +11,78 @@ const router = Router();
 router.get(
   "/admin",
   locals.viewTemplate("partials/admin/domains/table"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
-  asyncHandler(auth.admin),
+  auth.apikey,
+  auth.jwt,
+  auth.admin,
   helpers.parseQuery,
   locals.adminTable,
-  asyncHandler(domains.getAdmin)
+  domains.getAdmin
 );
 
 router.post(
   "/",
   locals.viewTemplate("partials/settings/domain/add_form"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
+  auth.apikey,
+  auth.jwt,
   auth.customDomainAccess,
   helpers.rateLimit({ window: 60, limit: 10 }),
   validators.addDomain,
-  asyncHandler(helpers.verify),
-  asyncHandler(domains.add)
+  helpers.verify,
+  domains.add
 );
 
 router.post(
   "/admin",
   locals.viewTemplate("partials/admin/dialog/add_domain"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
-  asyncHandler(auth.admin),
+  auth.apikey,
+  auth.jwt,
+  auth.admin,
   validators.addDomainAdmin,
-  asyncHandler(helpers.verify),
-  asyncHandler(domains.addAdmin)
+  helpers.verify,
+  domains.addAdmin
 );
 
 router.delete(
   "/:id",
   locals.viewTemplate("partials/settings/domain/delete"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
+  auth.apikey,
+  auth.jwt,
   auth.customDomainAccess,
   validators.removeDomain,
-  asyncHandler(helpers.verify),
-  asyncHandler(domains.remove)
+  helpers.verify,
+  domains.remove
 );
 
 router.delete(
   "/admin/:id",
   locals.viewTemplate("partials/admin/dialog/delete_domain"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
-  asyncHandler(auth.admin),
+  auth.apikey,
+  auth.jwt,
+  auth.admin,
   validators.removeDomainAdmin,
-  asyncHandler(helpers.verify),
-  asyncHandler(domains.removeAdmin)
+  helpers.verify,
+  domains.removeAdmin
 );
 
 router.post(
   "/admin/ban/:id",
   locals.viewTemplate("partials/admin/dialog/ban_domain"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
-  asyncHandler(auth.admin),
+  auth.apikey,
+  auth.jwt,
+  auth.admin,
   validators.banDomain,
-  asyncHandler(helpers.verify),
-  asyncHandler(domains.ban)
+  helpers.verify,
+  domains.ban
 );
 
 router.post(
   "/admin/share/:id",
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
-  asyncHandler(auth.admin),
+  auth.apikey,
+  auth.jwt,
+  auth.admin,
   validators.toggleShareDomain,
-  asyncHandler(helpers.verify),
-  asyncHandler(domains.toggleShare)
+  helpers.verify,
+  domains.toggleShare
 );
 
 module.exports = router;

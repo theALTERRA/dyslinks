@@ -2,7 +2,6 @@ const { Router } = require("express");
 
 const helpers = require("../handlers/helpers.handler");
 const renders = require("../handlers/renders.handler");
-const asyncHandler = require("../utils/asyncHandler");
 const locals = require("../handlers/locals.handler");
 const auth = require("../handlers/auth.handler");
 const env = require("../env");
@@ -12,139 +11,139 @@ const router = Router();
 // pages
 router.get(
   "/",
-  asyncHandler(auth.jwtLoosePage),
-  asyncHandler(helpers.adminSetup),
-  asyncHandler(locals.user), 
-  asyncHandler(renders.homepage)
+  auth.jwtLoosePage,
+  helpers.adminSetup,
+  locals.userHome,
+  renders.homepage
 );
 
 router.get(
-  "/login", 
-  asyncHandler(auth.jwtLoosePage),
-  asyncHandler(helpers.adminSetup),
-  asyncHandler(renders.login)
+  "/login",
+  auth.jwtLoosePage,
+  helpers.adminSetup,
+  renders.login
 );
 
 router.get(
   "/signup",
-  asyncHandler(auth.jwtLoosePage),
-  asyncHandler(helpers.adminSetup),
-  asyncHandler(renders.signup)
+  auth.jwtLoosePage,
+  helpers.adminSetup,
+  renders.signup
 );
 
 router.get(
-  "/login/oidc", 
+  "/login/oidc",
   locals.viewTemplate("login"),
   auth.featureAccess([env.OIDC_ENABLED]),
-  asyncHandler(auth.jwtLoosePage),
+  auth.jwtLoosePage,
   (req, res, next) => {
     if (req.user) {
       return res.redirect("/");
     }
     return next();
   },
-  asyncHandler(auth.oidc),
-  asyncHandler(auth.loginOidc)
+  auth.oidc,
+  auth.loginOidc
 );
 
 router.get(
   "/logout",
-  asyncHandler(auth.jwtLooseHeader),
-  asyncHandler(locals.user),
-  asyncHandler(renders.logout)
+  auth.jwtLooseHeader,
+  locals.userBasic,
+  renders.logout
 );
 
 router.get(
-  "/create-admin", 
-  asyncHandler(renders.createAdmin)
+  "/create-admin",
+  renders.createAdmin
 );
 
 router.get(
-  "/404", 
-  asyncHandler(auth.jwtLoosePage),
-  asyncHandler(locals.user),
-  asyncHandler(renders.notFound)
+  "/404",
+  auth.jwtLoosePage,
+  locals.userBasic,
+  renders.notFound
 );
 
 router.get(
   "/settings",
-  asyncHandler(auth.jwtPage),
-  asyncHandler(locals.user),
-  asyncHandler(renders.settings)
+  auth.jwtPage,
+  locals.userSettings,
+  renders.settings
 );
 
 router.get(
   "/admin",
-  asyncHandler(auth.jwtPage),
-  asyncHandler(auth.admin),
-  asyncHandler(locals.user),
-  asyncHandler(renders.admin)
+  auth.jwtPage,
+  auth.admin,
+  locals.userBasic,
+  renders.admin
 );
 
 router.get(
   "/stats",
-  asyncHandler(auth.jwtPage),
-  asyncHandler(locals.user),
-  asyncHandler(renders.stats)
+  auth.jwtPage,
+  locals.userBasic,
+  renders.stats
 );
 
 router.get(
   "/banned",
-  asyncHandler(auth.jwtLoosePage),
-  asyncHandler(locals.user),
-  asyncHandler(renders.banned)
+  auth.jwtLoosePage,
+  locals.userBasic,
+  renders.banned
 );
 
 router.get(
   "/report",
-  asyncHandler(auth.jwtLoosePage),
-  asyncHandler(locals.user),
-  asyncHandler(renders.report)
+  auth.jwtLoosePage,
+  locals.userBasic,
+  renders.report
 );
 
 router.get(
   "/reset-password",
   auth.featureAccessPage([env.MAIL_ENABLED]),
-  asyncHandler(auth.jwtLoosePage),
-  asyncHandler(locals.user),
-  asyncHandler(renders.resetPassword)
+  auth.jwtLoosePage,
+  locals.userBasic,
+  renders.resetPassword
 );
 
 router.get(
   "/reset-password/:resetPasswordToken",
-  asyncHandler(auth.jwtLoosePage),
-  asyncHandler(locals.user),
-  asyncHandler(renders.resetPasswordSetNewPassword)
+  auth.jwtLoosePage,
+  locals.userBasic,
+  renders.resetPasswordSetNewPassword
 );
 
 router.get(
   "/verify-email/:changeEmailToken",
-  asyncHandler(auth.jwtLoosePage),
-  asyncHandler(locals.user),
-  asyncHandler(renders.verifyChangeEmail)
+  auth.jwtLoosePage,
+  locals.userBasic,
+  renders.verifyChangeEmail
 );
 
 router.get(
   "/verify/:verificationToken",
-  asyncHandler(auth.jwtLoosePage),
-  asyncHandler(locals.user),
-  asyncHandler(renders.verify)
+  auth.jwtLoosePage,
+  locals.userBasic,
+  renders.verify
 );
 
 router.get(
   "/terms",
-  asyncHandler(auth.jwtLoosePage),
-  asyncHandler(locals.user),
-  asyncHandler(renders.terms)
+  auth.jwtLoosePage,
+  locals.userBasic,
+  renders.terms
 );
 
 // partial renders
 router.get(
-  "/confirm-link-delete", 
+  "/confirm-link-delete",
   locals.noLayout,
   locals.viewTemplate("partials/links/dialog/message"),
-  asyncHandler(auth.jwt),
-  asyncHandler(renders.confirmLinkDelete)
+  auth.jwt,
+  renders.confirmLinkDelete
 );
 
 router.post(
@@ -152,113 +151,113 @@ router.post(
   helpers.verifyOrigin,
   locals.noLayout,
   locals.viewTemplate("partials/links/dialog/message"),
-  asyncHandler(auth.jwt),
-  asyncHandler(renders.confirmLinksDelete)
+  auth.jwt,
+  renders.confirmLinksDelete
 );
 
 router.get(
-  "/confirm-link-ban", 
+  "/confirm-link-ban",
   locals.noLayout,
   locals.viewTemplate("partials/links/dialog/message"),
-  asyncHandler(auth.jwt),
-  asyncHandler(auth.admin), 
-  asyncHandler(renders.confirmLinkBan)
+  auth.jwt,
+  auth.admin,
+  renders.confirmLinkBan
 );
 
 router.get(
-  "/confirm-user-delete", 
+  "/confirm-user-delete",
   locals.noLayout,
   locals.viewTemplate("partials/admin/dialog/message"),
-  asyncHandler(auth.jwt),
-  asyncHandler(auth.admin), 
-  asyncHandler(renders.confirmUserDelete)
+  auth.jwt,
+  auth.admin,
+  renders.confirmUserDelete
 );
 
 router.get(
-  "/confirm-user-ban", 
+  "/confirm-user-ban",
   locals.noLayout,
   locals.viewTemplate("partials/admin/dialog/message"),
-  asyncHandler(auth.jwt),
-  asyncHandler(auth.admin), 
-  asyncHandler(renders.confirmUserBan)
+  auth.jwt,
+  auth.admin,
+  renders.confirmUserBan
 );
 
 router.get(
-  "/create-user", 
+  "/create-user",
   locals.noLayout,
   locals.viewTemplate("partials/admin/dialog/message"),
-  asyncHandler(auth.jwt),
-  asyncHandler(auth.admin), 
-  asyncHandler(renders.createUser)
+  auth.jwt,
+  auth.admin,
+  renders.createUser
 );
 
 router.get(
-  "/add-domain", 
+  "/add-domain",
   locals.noLayout,
   locals.viewTemplate("partials/admin/dialog/message"),
-  asyncHandler(auth.jwt),
-  asyncHandler(auth.admin), 
-  asyncHandler(renders.addDomainAdmin)
-);
-
-
-router.get(
-  "/confirm-domain-ban", 
-  locals.noLayout,
-  locals.viewTemplate("partials/admin/dialog/message"),
-  asyncHandler(auth.jwt),
-  asyncHandler(auth.admin), 
-  asyncHandler(renders.confirmDomainBan)
+  auth.jwt,
+  auth.admin,
+  renders.addDomainAdmin
 );
 
 
 router.get(
-  "/confirm-domain-delete-admin", 
+  "/confirm-domain-ban",
   locals.noLayout,
   locals.viewTemplate("partials/admin/dialog/message"),
-  asyncHandler(auth.jwt),
-  asyncHandler(auth.admin), 
-  asyncHandler(renders.confirmDomainDeleteAdmin)
+  auth.jwt,
+  auth.admin,
+  renders.confirmDomainBan
+);
+
+
+router.get(
+  "/confirm-domain-delete-admin",
+  locals.noLayout,
+  locals.viewTemplate("partials/admin/dialog/message"),
+  auth.jwt,
+  auth.admin,
+  renders.confirmDomainDeleteAdmin
 );
 
 router.get(
   "/link/edit/:id",
   locals.noLayout,
-  asyncHandler(auth.jwt),
-  asyncHandler(renders.linkEdit)
+  auth.jwt,
+  renders.linkEdit
 );
 
 router.get(
   "/admin/link/edit/:id",
   locals.noLayout,
-  asyncHandler(auth.jwt),
-  asyncHandler(auth.admin), 
-  asyncHandler(renders.linkEditAdmin)
+  auth.jwt,
+  auth.admin,
+  renders.linkEditAdmin
 );
 
 router.get(
-  "/add-domain-form", 
+  "/add-domain-form",
   locals.noLayout,
-  asyncHandler(auth.jwt),
+  auth.jwt,
   auth.customDomainAccess,
-  asyncHandler(renders.addDomainForm)
+  renders.addDomainForm
 );
 
 router.get(
-  "/confirm-domain-delete", 
+  "/confirm-domain-delete",
   locals.noLayout,
   locals.viewTemplate("partials/settings/domain/delete"),
-  asyncHandler(auth.jwt),
+  auth.jwt,
   auth.customDomainAccess,
-  asyncHandler(renders.confirmDomainDelete)
+  renders.confirmDomainDelete
 );
 
 router.get(
-  "/get-report-email", 
+  "/get-report-email",
   locals.noLayout,
   locals.viewTemplate("partials/report/email"),
   helpers.rateLimit({ window: 60, limit: 10 }),
-  asyncHandler(renders.getReportEmail)
+  renders.getReportEmail
 );
 
 router.get(
@@ -266,7 +265,7 @@ router.get(
   locals.noLayout,
   locals.viewTemplate("partials/support_email"),
   helpers.rateLimit({ window: 60, limit: 10 }),
-  asyncHandler(renders.getSupportEmail)
+  renders.getSupportEmail
 );
 
 module.exports = router;

@@ -2,7 +2,6 @@ const { Router } = require("express");
 
 const validators = require("../handlers/validators.handler");
 const helpers = require("../handlers/helpers.handler");
-const asyncHandler = require("../utils/asyncHandler");
 const locals = require("../handlers/locals.handler");
 const user = require("../handlers/users.handler");
 const auth = require("../handlers/auth.handler");
@@ -11,86 +10,86 @@ const router = Router();
 
 router.get(
   "/",
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
-  asyncHandler(user.get)
+  auth.apikey,
+  auth.jwt,
+  user.get
 );
 
-router.post(
-  "/default-domain",
-  locals.viewTemplate("partials/settings/domain/default_domain"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
-  asyncHandler(locals.user),
-  validators.setDefaultDomain,
-  asyncHandler(helpers.verify),
-  asyncHandler(user.setDefaultDomain)
-);
+function userSettingsForHTML(req, res, next) {
+  if (req.isHTML) {
+    return locals.userSettings(req, res, next);
+  }
+  return next();
+}
 
-router.patch(
-  "/default-domain",
+const defaultDomainMiddleware = [
   locals.viewTemplate("partials/settings/domain/default_domain"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
-  asyncHandler(locals.user),
+  auth.apikey,
+  auth.jwt,
+  userSettingsForHTML,
   validators.setDefaultDomain,
-  asyncHandler(helpers.verify),
-  asyncHandler(user.setDefaultDomain)
-);
+  helpers.verify,
+  user.setDefaultDomain,
+];
+
+router
+  .route("/default-domain")
+  .post(...defaultDomainMiddleware)
+  .patch(...defaultDomainMiddleware);
 
 router.get(
   "/admin",
   locals.viewTemplate("partials/admin/users/table"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
-  asyncHandler(auth.admin),
+  auth.apikey,
+  auth.jwt,
+  auth.admin,
   helpers.parseQuery,
   locals.adminTable,
-  asyncHandler(user.getAdmin)
+  user.getAdmin
 );
 
 router.post(
   "/admin",
   locals.viewTemplate("partials/admin/dialog/create_user"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
-  asyncHandler(auth.admin),
+  auth.apikey,
+  auth.jwt,
+  auth.admin,
   validators.createUser,
-  asyncHandler(helpers.verify),
-  asyncHandler(user.create)
+  helpers.verify,
+  user.create
 );
 
 router.post(
   "/delete",
   locals.viewTemplate("partials/settings/delete_account"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
+  auth.apikey,
+  auth.jwt,
   helpers.rateLimit({ window: 60, limit: 5 }),
   validators.deleteUser,
-  asyncHandler(helpers.verify),
-  asyncHandler(user.remove)
+  helpers.verify,
+  user.remove
 );
 
 router.delete(
   "/admin/:id",
   locals.viewTemplate("partials/admin/dialog/delete_user"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
-  asyncHandler(auth.admin),
+  auth.apikey,
+  auth.jwt,
+  auth.admin,
   validators.deleteUserByAdmin,
-  asyncHandler(helpers.verify),
-  asyncHandler(user.removeByAdmin)
+  helpers.verify,
+  user.removeByAdmin
 );
 
 router.post(
   "/admin/ban/:id",
   locals.viewTemplate("partials/admin/dialog/ban_user"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
-  asyncHandler(auth.admin),
+  auth.apikey,
+  auth.jwt,
+  auth.admin,
   validators.banUser,
-  asyncHandler(helpers.verify),
-  asyncHandler(user.ban)
+  helpers.verify,
+  user.ban
 );
 
 module.exports = router;

@@ -1,10 +1,11 @@
-const { CustomError, sanitize } = require("../utils");
 const locals = require("./locals.handler");
 const query = require("../queries");
 const redis = require("../redis");
 const utils = require("../utils");
 const knex = require("../knex");
 const env = require("../env");
+
+const { CustomError, sanitize } = utils;
 
 async function add(req, res) {
   const { address, homepage } = req.body;
@@ -242,7 +243,10 @@ async function getAdmin(req, res) {
   const domains = data.map(utils.sanitize.domain_admin);
 
   if (req.isHTML) {
-    res.render("partials/admin/domains/table", {
+    const view = req.headers["hx-request"] === "true" && req.headers["hx-target"] === "admin-table-body"
+      ? "partials/admin/domains/rows"
+      : "partials/admin/domains/table";
+    res.render(view, {
       total,
       total_formatted: total.toLocaleString("en-US"),
       limit,

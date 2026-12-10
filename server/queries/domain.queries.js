@@ -1,39 +1,9 @@
+const { isPlainScalarMatch, matchesCachedRecord, parsePositiveInt32 } = require("./helpers");
 const redis = require("../redis");
 const knexUtils = require("../utils/knex");
 const utils = require("../utils");
 const knex = require("../knex");
 const env = require("../env");
-
-function isPlainScalarMatch(match) {
-  if (!match || typeof match !== "object") return false;
-  return Object.entries(match).every(([k, v]) => {
-    if (k.includes(".")) return false;
-    if (v === undefined) return false;
-    if (v === null) return true;
-    return typeof v === "string" || typeof v === "number" || typeof v === "boolean";
-  });
-}
-
-function matchesCachedRecord(cached, match) {
-  return Object.entries(match).every(([k, v]) => {
-    if (typeof v === "boolean") return Boolean(cached[k]) === v;
-    if (v === null) return cached[k] === null || cached[k] === undefined;
-    if (typeof v === "number") {
-      return cached[k] !== null && cached[k] !== undefined && Number(cached[k]) === v;
-    }
-    if (typeof cached[k] === "number" && typeof v === "string" && v !== "") {
-      return Number(v) === cached[k];
-    }
-    return cached[k] === v;
-  });
-}
-
-function parsePositiveInt32(value) {
-  const trimmed = String(value).trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const parsed = Number(trimmed);
-  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 2_147_483_647 ? parsed : null;
-}
 
 async function find(match) {
   const normalizedMatch = { ...match };
@@ -121,67 +91,13 @@ async function create(params) {
     shared: !params.banned && !!params.shared
   };
 
-  const [createdDomain] = await knex("domains").insert(newDomain, "*");
-  const id = typeof createdDomain === "number" ? createdDomain : createdDomain.id;
-  const domain = await knex("domains").where("id", id).first();
+  let [domain] = await knex("domains").insert(newDomain, "*");
+  if (typeof domain === "number") {
+    domain = await knex("domains").where("id", domain).first();
+  }
 
   if (env.REDIS_ENABLED && domain) {
     await redis.remove.domain(domain);
-  }
-
-  return domain;
-}
-
-async function add(params) {
-  const address = String(params.address || "").toLowerCase();
-
-  const existingDomain = await knex("domains").where("address", address).first();
-
-  let id = existingDomain?.id;
-
-  const newDomain = {
-    address,
-    homepage: params.homepage,
-    user_id: params.user_id,
-    banned: !!params.banned,
-    banned_by_id: params.banned_by_id,
-    shared: !params.banned && !!params.shared
-  };
-
-  if (id) {
-    await knex("domains").where("id", id).update({
-      ...newDomain,
-      updated_at: params.updated_at || utils.dateToUTC(new Date())
-    });
-  } else {
-    try {
-      // Mysql and sqlite don't support returning but return the inserted id by default
-      const [createdDomain] = await knex("domains").insert(newDomain, "*");
-      id = typeof createdDomain === "number" ? createdDomain : createdDomain.id;
-    } catch (err) {
-      if (!utils.isUniqueConstraintError(err)) {
-        throw err;
-      }
-      const racedDomain = await knex("domains").where("address", address).first();
-      if (!racedDomain) {
-        throw err;
-      }
-      id = racedDomain.id;
-      await knex("domains").where("id", id).update({
-        ...newDomain,
-        updated_at: params.updated_at || utils.dateToUTC(new Date())
-      });
-    }
-  }
-
-  // Query domain instead of using returning as sqlite and mysql don't support it
-  const domain = await knex("domains").where("id", id).first();
-
-  if (env.REDIS_ENABLED) {
-    await Promise.all([
-      redis.remove.domain(existingDomain),
-      redis.remove.domain(domain),
-    ]);
   }
 
   return domain;
@@ -275,15 +191,13 @@ const selectable_admin = [
   "domains.updated_at",
   "domains.user_id",
   "domains.uuid",
-  "users.email as email",
-  "links_count"
+  "users.email as email"
 ];
 
+function applyAdminFilters(query, match, params) {
+  const normalizedMatch = normalizeMatch(match);
 
-async function getAdmin(match, params) {
-  const query = knex("domains").select(...selectable_admin);
-
-  Object.entries(normalizeMatch(match)).forEach(([key, value]) => {
+  Object.entries(normalizedMatch).forEach(([key, value]) => {
     if (value === null) {
       query.whereNull(key);
     } else {
@@ -291,18 +205,12 @@ async function getAdmin(match, params) {
     }
   });
 
-  query
-    .offset(params.skip)
-    .limit(params.limit)
-    .fromRaw("domains")
-    .orderBy("domains.id", "desc")
-    .groupBy(1)
-    .groupBy("l.links_count")
-    .groupBy("users.email");
+  let needsUsersJoin = Object.keys(normalizedMatch).some((k) => k.startsWith("users."));
 
   if (params?.user) {
     const parsedUserId = parsePositiveInt32(params.user);
     if (parsedUserId === null) {
+      needsUsersJoin = true;
       knexUtils.whereLikeEscaped(query, "users.email", params.user);
     } else {
       query.andWhere("domains.user_id", parsedUserId);
@@ -318,58 +226,65 @@ async function getAdmin(match, params) {
   }
 
   if (params?.links !== undefined) {
-    query.andWhere("links_count", params?.links ? "is not" : "is", null);
+    const linksSubquery = function () {
+      this.select(1).from("links").whereRaw("links.domain_id = domains.id");
+    };
+    if (params.links) {
+      query.whereExists(linksSubquery);
+    } else {
+      query.whereNotExists(linksSubquery);
+    }
   }
 
-  query.leftJoin(
-    knex("links").select("domain_id").count("* as links_count").groupBy("domain_id").as("l"),
-    "domains.id",
-    "l.domain_id"
-  );
+  return { needsUsersJoin };
+}
 
-  query.leftJoin("users", "domains.user_id", "users.id");
+async function getAdmin(match, params) {
+  const query = knex("domains")
+    .select(...selectable_admin)
+    .leftJoin("users", "domains.user_id", "users.id")
+    .orderBy("domains.id", "desc")
+    .offset(params.skip)
+    .limit(params.limit);
 
-  return query;
+  applyAdminFilters(query, match, params);
+
+  const domains = await query;
+  if (domains.length === 0) {
+    return [];
+  }
+
+  if (params?.links !== undefined && !params.links) {
+    return domains.map((domain) => ({ ...domain, links_count: null }));
+  }
+
+  const countsByDomainId = new Map();
+  const domainIds = domains.map((d) => d.id);
+  for (let i = 0; i < domainIds.length; i += 500) {
+    const chunk = domainIds.slice(i, i + 500);
+    const countRows = await knex("links")
+      .select("domain_id")
+      .count("* as links_count")
+      .whereIn("domain_id", chunk)
+      .groupBy("domain_id");
+    for (const row of countRows) {
+      countsByDomainId.set(row.domain_id, row.links_count);
+    }
+  }
+
+  return domains.map((domain) => ({
+    ...domain,
+    links_count: countsByDomainId.get(domain.id) ?? null
+  }));
 }
 
 async function totalAdmin(match, params) {
   const query = knex("domains");
 
-  Object.entries(normalizeMatch(match)).forEach(([key, value]) => {
-    if (value === null) {
-      query.whereNull(key);
-    } else {
-      query.andWhere(key, ...(Array.isArray(value) ? value : [value]));
-    }
-  });
-  
-  if (params?.user) {
-    const parsedUserId = parsePositiveInt32(params.user);
-    if (parsedUserId === null) {
-      knexUtils.whereLikeEscaped(query, "users.email", params.user);
-    } else {
-      query.andWhere("domains.user_id", parsedUserId);
-    }
+  const { needsUsersJoin } = applyAdminFilters(query, match, params);
+  if (needsUsersJoin) {
+    query.leftJoin("users", "domains.user_id", "users.id");
   }
-
-  if (params?.search) {
-    knexUtils.whereLikeEscaped(
-      query,
-      knex.raw("concat_ws(' ', domains.address, domains.homepage)"),
-      params.search
-    );
-  }
-
-  if (params?.links !== undefined) {
-    query.leftJoin(
-      knex("links").select("domain_id").count("* as links_count").groupBy("domain_id").as("l"),
-      "domains.id",
-      "l.domain_id"
-    );
-    query.andWhere("links_count", params?.links ? "is not" : "is", null);
-  }
-
-  query.leftJoin("users", "domains.user_id", "users.id");
   query.count("* as count");
 
   const [{ count }] = await query;
@@ -377,18 +292,7 @@ async function totalAdmin(match, params) {
   return typeof count === "number" ? count : parseInt(count);
 }
 
-async function remove(domain) {
-  const deletedDomain = await knex("domains").where("id", domain.id).delete();
-  
-  if (env.REDIS_ENABLED && deletedDomain) {
-    await redis.remove.domain(domain);
-  }
-  
-  return !!deletedDomain;
-}
-
 module.exports = {
-  add,
   create,
   find,
   findBanned,
@@ -396,7 +300,6 @@ module.exports = {
   getAdmin,
   getForUser,
   getUsedByUser,
-  remove,
   totalAdmin,
   update,
 };

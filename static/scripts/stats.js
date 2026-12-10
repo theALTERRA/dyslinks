@@ -1,6 +1,20 @@
-// active Chart.js instances so we can re-theme them live on dark/light switch
-let dyslinksCharts = [];
+// active Chart.js instances so we can update periods and theme in place
+const dyslinksCharts = {
+  visits: null,
+  referrers: null,
+  browsers: null,
+  os: null,
+};
+
+let currentStatsPeriod = "day";
 let activeMapPath = null;
+let cachedMapTooltip = null;
+let cachedTooltipHalfWidth = 40;
+let mapTooltipRafId = 0;
+let pendingTooltipX = 0;
+let pendingTooltipY = 0;
+let cachedMapPathsFragment = null;
+let mapLoadPromise = null;
 
 const CHART_FONT_FAMILY = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
 
@@ -36,9 +50,20 @@ function getTooltipOptions(theme, enabled = true) {
   };
 }
 
-// create views chart label
-function createViewsChartLabel(ctx) {
-  const period = ctx.dataset.period;
+function parsePeriodDataset(el, period) {
+  if (!el || !el.dataset) return [];
+  const raw = el.dataset[period || "day"];
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+// create views chart labels for a period
+function createViewsChartLabel(period) {
   const now = new Date();
   const labels = [];
 
@@ -49,23 +74,17 @@ function createViewsChartLabel(ctx) {
       if (h < 0) h = 24 + h;
       labels.push(`${String(Math.floor(h)).padStart(2, "0")}:00`);
     }
-  }
-
-  if (period === "week") {
+  } else if (period === "week") {
     for (let i = 6; i >= 0; --i) {
       const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
       labels.push(`${date.getDate()} ${date.toLocaleString("default", { month: "short" })}`);
     }
-  }
-
-  if (period === "month") {
+  } else if (period === "month") {
     for (let i = 29; i >= 0; --i) {
       const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
       labels.push(`${date.getDate()} ${date.toLocaleString("default", { month: "short" })}`);
     }
-  }
-
-  if (period === "year") {
+  } else if (period === "year") {
     for (let i = 11; i >= 0; --i) {
       const date = new Date(now.getFullYear(), now.getMonth() - i, 1);
       labels.push(`${date.toLocaleString("default", { month: "short" })} ${date.toLocaleString("default", { year: "numeric" })}`);
@@ -75,33 +94,15 @@ function createViewsChartLabel(ctx) {
   return labels;
 }
 
-// change stats period for showing charts and data
-function changeStatsPeriod(event) {
-  const btn = event.currentTarget || (event.target.closest ? event.target.closest("button[data-period]") : event.target);
-  const period = btn && btn.dataset ? btn.dataset.period : null;
-  if (!period) return;
-  const periodItems = document.querySelectorAll("#stats .stats-period [data-period]");
-  const buttons = document.querySelectorAll("#stats .stats-nav .nav");
-  if (!buttons || !periodItems) return;
-  mapTooltipHoverOut();
-  buttons.forEach(function (b) {
-    const isActive = b === btn;
-    b.classList.toggle("active", isActive);
-    b.setAttribute("aria-pressed", isActive ? "true" : "false");
-  });
-  periodItems.forEach(function (el) {
-    el.classList.toggle("hidden", el.dataset.period !== period);
-  });
-  dyslinksCharts.forEach(function (chart) {
-    try {
-      if (chart.canvas && !chart.canvas.classList.contains("hidden")) {
-        chart.resize();
-      }
-    } catch (_) {
-      // ignore resize errors
-    }
-  });
-  feedMapData(period);
+function getVisitsMaxTicksLimitX(period) {
+  return period === "year" ? 6 : period === "month" ? 15 : 12;
+}
+
+function createVisitsGradient(canvas, theme) {
+  const gradient = canvas.getContext("2d").createLinearGradient(0, 0, 0, 280);
+  gradient.addColorStop(0, `rgba(${theme.accentRgb}, 0.36)`);
+  gradient.addColorStop(1, `rgba(${theme.accentRgb}, 0.02)`);
+  return gradient;
 }
 
 // beautify browser labels
@@ -118,211 +119,6 @@ function beautifyBrowserName(name) {
   return map[name] || name;
 }
 
-// create views chart
-function createViewsChart() {
-  const canvases = document.querySelectorAll("canvas.visits");
-  if (!canvases || !canvases.length) return;
-  const theme = getChartTheme();
-
-  canvases.forEach(function (ctx) {
-    const data = JSON.parse(ctx.dataset.data);
-    const period = ctx.dataset.period;
-
-    const labels = createViewsChartLabel(ctx);
-    const maxTicksLimitX = period === "year" ? 6 : period === "month" ? 15 : 12;
-
-    const gradient = ctx.getContext("2d").createLinearGradient(0, 0, 0, 280);
-    gradient.addColorStop(0, `rgba(${theme.accentRgb}, 0.36)`);
-    gradient.addColorStop(1, `rgba(${theme.accentRgb}, 0.02)`);
-
-    const chart = new Chart(ctx, {
-      type: "line",
-      data: {
-        labels: labels,
-        datasets: [{
-          label: "Views",
-          data,
-          tension: 0.3,
-          pointRadius: 2,
-          pointHoverRadius: 5,
-          pointBackgroundColor: theme.accent,
-          fill: {
-            target: "start",
-          },
-          backgroundColor: gradient,
-          borderColor: theme.accent,
-          borderWidth: 2,
-        }]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {
-          legend: {
-            display: false,
-          },
-          tooltip: getTooltipOptions(theme)
-        },
-        interaction: {
-          intersect: false,
-          mode: "index",
-        },
-        scales: {
-          y: {
-            grace: "10%",
-            beginAtZero: true,
-            grid: { color: theme.gridColor },
-            ticks: {
-              precision: 0,
-              maxTicksLimit: 5,
-              color: theme.tickColor
-            }
-          },
-          x: {
-            grid: { color: theme.gridColor },
-            ticks: {
-              maxTicksLimit: maxTicksLimitX,
-              color: theme.tickColor
-            }
-          }
-        }
-      }
-    });
-
-    dyslinksCharts.push(chart);
-  });
-}
-
-// create browsers chart
-function createBrowsersChart() {
-  const canvases = document.querySelectorAll("canvas.browsers");
-  if (!canvases || !canvases.length) return;
-  const theme = getChartTheme();
-
-  canvases.forEach(function (ctx) {
-    const data = JSON.parse(ctx.dataset.data);
-
-    const chart = new Chart(ctx, {
-      type: "bar",
-      data: {
-        labels: data.map(function (d) { return beautifyBrowserName(d.name); }),
-        datasets: [{
-          label: "Views",
-          data: data.map(function (d) { return d.value; }),
-          backgroundColor: `rgba(${theme.accentRgb}, 0.72)`,
-          borderColor: theme.accent,
-          borderWidth: 1,
-          borderRadius: 6,
-          barThickness: 18,
-          maxBarThickness: 22,
-          hoverBackgroundColor: `rgba(${theme.accentRgb}, 0.92)`,
-          hoverBorderWidth: 1.5
-        }]
-      },
-      options: {
-        indexAxis: "y",
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {
-          legend: {
-            display: false,
-          },
-          tooltip: getTooltipOptions(theme)
-        },
-        interaction: {
-          intersect: false,
-          mode: "index",
-          axis: "y"
-        },
-        scales: {
-          x: {
-            grace: "10%",
-            beginAtZero: true,
-            grid: { color: theme.gridColor },
-            ticks: {
-              precision: 0,
-              maxTicksLimit: 6,
-              color: theme.tickColor
-            }
-          },
-          y: {
-            grid: { display: false },
-            ticks: {
-              autoSkip: false,
-              color: theme.tickColor
-            }
-          }
-        }
-      }
-    });
-
-    dyslinksCharts.push(chart);
-  });
-}
-
-// create referrers chart
-function createReferrersChart() {
-  const canvases = document.querySelectorAll("canvas.referrers");
-  if (!canvases || !canvases.length) return;
-  const theme = getChartTheme();
-
-  canvases.forEach(function (ctx) {
-    const data = JSON.parse(ctx.dataset.data);
-    let max = data.toSorted(function (a, b) { return b.value - a.value; })[0];
-
-    let tooltipEnabled = true;
-    let hoverBackgroundColor = `rgba(${theme.accentRgb}, 0.95)`;
-    let hoverBorderWidth = 2;
-    let borderColor = `rgba(${theme.accentRgb}, 0.9)`;
-    if (data.length === 0) {
-      data.push({ name: "No views", value: 1 });
-      max = { value: 1000 };
-      tooltipEnabled = false;
-      hoverBackgroundColor = `rgba(${theme.accentRgb}, 0.14)`;
-      hoverBorderWidth = 1;
-      borderColor = `rgba(${theme.accentRgb}, 0.25)`;
-    }
-
-    const maxVal = max && max.value > 0 ? max.value : 1;
-
-    const chart = new Chart(ctx, {
-      type: "doughnut",
-      data: {
-        labels: data.map(function (d) { return d.name.replace(/\[dot\]/g, "."); }),
-        datasets: [{
-          label: "Views",
-          data: data.map(function (d) { return d.value; }),
-          backgroundColor: data.map(function (d) { return `rgba(${theme.accentRgb}, ${Math.max((d.value / maxVal) - 0.15, 0.14).toFixed(2)})`; }),
-          borderWidth: 1,
-          borderColor,
-          hoverBackgroundColor,
-          hoverBorderWidth,
-        }]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        cutout: "62%",
-        plugins: {
-          legend: {
-            position: window.innerWidth <= 640 ? "bottom" : "left",
-            labels: {
-              boxWidth: 14,
-              boxHeight: 14,
-              padding: 14,
-              color: theme.legendColor,
-              font: { family: CHART_FONT_FAMILY, size: 12.5 }
-            }
-          },
-          tooltip: getTooltipOptions(theme, tooltipEnabled)
-        }
-      }
-    });
-
-    dyslinksCharts.push(chart);
-  });
-}
-
 // beautify OS labels
 function beautifyOsName(name) {
   const map = {
@@ -336,71 +132,319 @@ function beautifyOsName(name) {
   return map[name] || name;
 }
 
-// create operating systems chart
-function createOsChart() {
-  const canvases = document.querySelectorAll("canvas.os");
-  if (!canvases || !canvases.length) return;
-  const theme = getChartTheme();
+// create views chart
+function createViewsChart(period, theme) {
+  const canvas = document.querySelector("canvas.visits");
+  if (!canvas) return;
 
-  canvases.forEach(function (ctx) {
-    const data = JSON.parse(ctx.dataset.data);
+  const data = parsePeriodDataset(canvas, period);
+  const labels = createViewsChartLabel(period);
+  canvas.setAttribute("aria-label", `Visits over the last ${period}`);
 
-    const chart = new Chart(ctx, {
-      type: "bar",
-      data: {
-        labels: data.map(function (d) { return beautifyOsName(d.name); }),
-        datasets: [{
-          label: "Views",
-          data: data.map(function (d) { return d.value; }),
-          backgroundColor: `rgba(${theme.accentRgb}, 0.72)`,
-          borderColor: theme.accent,
-          borderWidth: 1,
-          borderRadius: 6,
-          barThickness: 18,
-          maxBarThickness: 22,
-          hoverBackgroundColor: `rgba(${theme.accentRgb}, 0.92)`,
-          hoverBorderWidth: 1.5
-        }]
+  dyslinksCharts.visits = new Chart(canvas, {
+    type: "line",
+    data: {
+      labels,
+      datasets: [{
+        label: "Views",
+        data,
+        tension: 0.3,
+        pointRadius: 2,
+        pointHoverRadius: 5,
+        pointBackgroundColor: theme.accent,
+        fill: {
+          target: "start",
+        },
+        backgroundColor: createVisitsGradient(canvas, theme),
+        borderColor: theme.accent,
+        borderWidth: 2,
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: {
+          display: false,
+        },
+        tooltip: getTooltipOptions(theme)
       },
-      options: {
-        indexAxis: "y",
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {
-          legend: {
-            display: false,
-          },
-          tooltip: getTooltipOptions(theme)
+      interaction: {
+        intersect: false,
+        mode: "index",
+      },
+      scales: {
+        y: {
+          grace: "10%",
+          beginAtZero: true,
+          grid: { color: theme.gridColor },
+          ticks: {
+            precision: 0,
+            maxTicksLimit: 5,
+            color: theme.tickColor
+          }
         },
-        interaction: {
-          intersect: false,
-          mode: "index",
-          axis: "y"
-        },
-        scales: {
-          x: {
-            grace: "10%",
-            beginAtZero: true,
-            grid: { color: theme.gridColor },
-            ticks: {
-              precision: 0,
-              maxTicksLimit: 6,
-              color: theme.tickColor
-            }
-          },
-          y: {
-            grid: { display: false },
-            ticks: {
-              autoSkip: false,
-              color: theme.tickColor
-            }
+        x: {
+          grid: { color: theme.gridColor },
+          ticks: {
+            maxTicksLimit: getVisitsMaxTicksLimitX(period),
+            color: theme.tickColor
           }
         }
       }
-    });
-
-    dyslinksCharts.push(chart);
+    }
   });
+}
+
+// shared horizontal bar chart helper for browsers and operating systems
+function createHorizontalBarChart(key, selector, labelFormatter, period, theme) {
+  const canvas = document.querySelector(selector);
+  if (!canvas) return;
+
+  const data = parsePeriodDataset(canvas, period);
+
+  dyslinksCharts[key] = new Chart(canvas, {
+    type: "bar",
+    data: {
+      labels: data.map(function (d) { return labelFormatter(d.name); }),
+      datasets: [{
+        label: "Views",
+        data: data.map(function (d) { return d.value; }),
+        backgroundColor: `rgba(${theme.accentRgb}, 0.72)`,
+        borderColor: theme.accent,
+        borderWidth: 1,
+        borderRadius: 6,
+        barThickness: 18,
+        maxBarThickness: 22,
+        hoverBackgroundColor: `rgba(${theme.accentRgb}, 0.92)`,
+        hoverBorderWidth: 1.5
+      }]
+    },
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: {
+          display: false,
+        },
+        tooltip: getTooltipOptions(theme)
+      },
+      interaction: {
+        intersect: false,
+        mode: "index",
+        axis: "y"
+      },
+      scales: {
+        x: {
+          grace: "10%",
+          beginAtZero: true,
+          grid: { color: theme.gridColor },
+          ticks: {
+            precision: 0,
+            maxTicksLimit: 6,
+            color: theme.tickColor
+          }
+        },
+        y: {
+          grid: { display: false },
+          ticks: {
+            autoSkip: false,
+            color: theme.tickColor
+          }
+        }
+      }
+    }
+  });
+}
+
+function buildReferrersChartState(rawData, theme) {
+  const data = Array.isArray(rawData) ? rawData.slice() : [];
+  let max = data.toSorted(function (a, b) { return b.value - a.value; })[0];
+
+  let tooltipEnabled = true;
+  let hoverBackgroundColor = `rgba(${theme.accentRgb}, 0.95)`;
+  let hoverBorderWidth = 2;
+  let borderColor = `rgba(${theme.accentRgb}, 0.9)`;
+  if (data.length === 0) {
+    data.push({ name: "No views", value: 1 });
+    max = { value: 1000 };
+    tooltipEnabled = false;
+    hoverBackgroundColor = `rgba(${theme.accentRgb}, 0.14)`;
+    hoverBorderWidth = 1;
+    borderColor = `rgba(${theme.accentRgb}, 0.25)`;
+  }
+
+  const maxVal = max && max.value > 0 ? max.value : 1;
+
+  return {
+    labels: data.map(function (d) { return d.name.replace(/\[dot\]/g, "."); }),
+    values: data.map(function (d) { return d.value; }),
+    backgroundColor: data.map(function (d) {
+      return `rgba(${theme.accentRgb}, ${Math.max((d.value / maxVal) - 0.15, 0.14).toFixed(2)})`;
+    }),
+    borderColor,
+    hoverBackgroundColor,
+    hoverBorderWidth,
+    tooltipEnabled,
+  };
+}
+
+// create referrers chart
+function createReferrersChart(period, theme) {
+  const canvas = document.querySelector("canvas.referrers");
+  if (!canvas) return;
+
+  const state = buildReferrersChartState(parsePeriodDataset(canvas, period), theme);
+
+  dyslinksCharts.referrers = new Chart(canvas, {
+    type: "doughnut",
+    data: {
+      labels: state.labels,
+      datasets: [{
+        label: "Views",
+        data: state.values,
+        backgroundColor: state.backgroundColor,
+        borderWidth: 1,
+        borderColor: state.borderColor,
+        hoverBackgroundColor: state.hoverBackgroundColor,
+        hoverBorderWidth: state.hoverBorderWidth,
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      cutout: "62%",
+      plugins: {
+        legend: {
+          position: window.innerWidth <= 640 ? "bottom" : "left",
+          labels: {
+            boxWidth: 14,
+            boxHeight: 14,
+            padding: 14,
+            color: theme.legendColor,
+            font: { family: CHART_FONT_FAMILY, size: 12.5 }
+          }
+        },
+        tooltip: getTooltipOptions(theme, state.tooltipEnabled)
+      }
+    }
+  });
+}
+
+function updateChartsPeriod(period) {
+  const theme = getChartTheme();
+
+  if (dyslinksCharts.visits) {
+    const chart = dyslinksCharts.visits;
+    chart.data.labels = createViewsChartLabel(period);
+    chart.data.datasets[0].data = parsePeriodDataset(chart.canvas, period);
+    chart.options.scales.x.ticks.maxTicksLimit = getVisitsMaxTicksLimitX(period);
+    chart.canvas.setAttribute("aria-label", `Visits over the last ${period}`);
+    chart.update("none");
+  }
+
+  if (dyslinksCharts.referrers) {
+    const chart = dyslinksCharts.referrers;
+    const state = buildReferrersChartState(parsePeriodDataset(chart.canvas, period), theme);
+    const ds = chart.data.datasets[0];
+    chart.data.labels = state.labels;
+    ds.data = state.values;
+    ds.backgroundColor = state.backgroundColor;
+    ds.borderColor = state.borderColor;
+    ds.hoverBackgroundColor = state.hoverBackgroundColor;
+    ds.hoverBorderWidth = state.hoverBorderWidth;
+    chart.options.plugins.tooltip = getTooltipOptions(theme, state.tooltipEnabled);
+    chart.update("none");
+  }
+
+  const barConfigs = [
+    ["browsers", beautifyBrowserName],
+    ["os", beautifyOsName],
+  ];
+  for (let i = 0; i < barConfigs.length; i++) {
+    const [key, formatter] = barConfigs[i];
+    const chart = dyslinksCharts[key];
+    if (!chart) continue;
+    const raw = parsePeriodDataset(chart.canvas, period);
+    chart.data.labels = raw.map(function (d) { return formatter(d.name); });
+    chart.data.datasets[0].data = raw.map(function (d) { return d.value; });
+    chart.update("none");
+  }
+}
+
+function updateChartsTheme() {
+  const theme = getChartTheme();
+  const tooltipOpts = getTooltipOptions(theme);
+
+  if (dyslinksCharts.visits) {
+    const chart = dyslinksCharts.visits;
+    const ds = chart.data.datasets[0];
+    ds.backgroundColor = createVisitsGradient(chart.canvas, theme);
+    ds.borderColor = theme.accent;
+    ds.pointBackgroundColor = theme.accent;
+    chart.options.plugins.tooltip = tooltipOpts;
+    chart.options.scales.y.grid.color = theme.gridColor;
+    chart.options.scales.y.ticks.color = theme.tickColor;
+    chart.options.scales.x.grid.color = theme.gridColor;
+    chart.options.scales.x.ticks.color = theme.tickColor;
+    chart.update("none");
+  }
+
+  const barKeys = ["browsers", "os"];
+  for (let i = 0; i < barKeys.length; i++) {
+    const chart = dyslinksCharts[barKeys[i]];
+    if (!chart) continue;
+    const ds = chart.data.datasets[0];
+    ds.backgroundColor = `rgba(${theme.accentRgb}, 0.72)`;
+    ds.borderColor = theme.accent;
+    ds.hoverBackgroundColor = `rgba(${theme.accentRgb}, 0.92)`;
+    chart.options.plugins.tooltip = tooltipOpts;
+    chart.options.scales.x.grid.color = theme.gridColor;
+    chart.options.scales.x.ticks.color = theme.tickColor;
+    chart.options.scales.y.ticks.color = theme.tickColor;
+    chart.update("none");
+  }
+
+  if (dyslinksCharts.referrers) {
+    const chart = dyslinksCharts.referrers;
+    const state = buildReferrersChartState(parsePeriodDataset(chart.canvas, currentStatsPeriod), theme);
+    const ds = chart.data.datasets[0];
+    ds.backgroundColor = state.backgroundColor;
+    ds.borderColor = state.borderColor;
+    ds.hoverBackgroundColor = state.hoverBackgroundColor;
+    ds.hoverBorderWidth = state.hoverBorderWidth;
+    chart.options.plugins.legend.labels.color = theme.legendColor;
+    chart.options.plugins.tooltip = getTooltipOptions(theme, state.tooltipEnabled);
+    chart.update("none");
+  }
+}
+
+// change stats period for showing charts and data
+function changeStatsPeriod(event) {
+  const btn = event.currentTarget || (event.target.closest ? event.target.closest("button[data-period]") : event.target);
+  const period = btn && btn.dataset ? btn.dataset.period : null;
+  if (!period) return;
+  currentStatsPeriod = period;
+
+  const periodItems = document.querySelectorAll("#stats .stats-period [data-period]");
+  const buttons = document.querySelectorAll("#stats .stats-nav .nav");
+  if (!buttons || !periodItems) return;
+
+  mapTooltipHoverOut();
+
+  buttons.forEach(function (b) {
+    const isActive = b === btn;
+    b.classList.toggle("active", isActive);
+    b.setAttribute("aria-pressed", isActive ? "true" : "false");
+  });
+
+  periodItems.forEach(function (el) {
+    el.classList.toggle("hidden", el.dataset.period !== period);
+  });
+
+  updateChartsPeriod(period);
+  ensureMapLoadedAndFeed(period);
 }
 
 // render compact country breakdown below map for small/unknown regions
@@ -444,20 +488,78 @@ function renderMapCountriesList(entries, nameById) {
   container.replaceChildren(...pills);
 }
 
+// fetch and parse world map SVG paths once, caching parsed nodes in memory
+function loadMapSvg(mapEl) {
+  if (!mapEl) return Promise.resolve();
+  if (mapEl.querySelector("path")) {
+    return Promise.resolve();
+  }
+  if (cachedMapPathsFragment) {
+    mapEl.replaceChildren(cachedMapPathsFragment.cloneNode(true));
+    return Promise.resolve();
+  }
+  const src = mapEl.dataset.mapSrc;
+  if (!src) return Promise.resolve();
+
+  if (!mapLoadPromise) {
+    mapLoadPromise = fetch(src, { credentials: "same-origin" })
+      .then(function (res) {
+        if (!res.ok) throw new Error("Failed to load world map");
+        return res.text();
+      })
+      .then(function (svgText) {
+        const doc = new DOMParser().parseFromString(svgText, "image/svg+xml");
+        const paths = doc.querySelectorAll("path");
+        const fragment = document.createDocumentFragment();
+        for (let i = 0; i < paths.length; i++) {
+          fragment.appendChild(document.importNode(paths[i], true));
+        }
+        cachedMapPathsFragment = fragment;
+        return fragment;
+      })
+      .catch(function () {
+        mapLoadPromise = null;
+        return null;
+      });
+  }
+
+  return mapLoadPromise.then(function (fragment) {
+    if (fragment && mapEl.isConnected && !mapEl.querySelector("path")) {
+      mapEl.replaceChildren(fragment.cloneNode(true));
+    }
+  });
+}
+
+function attachMapListeners(map) {
+  if (!map || map.dataset.listenersBound === "true") return;
+  map.dataset.listenersBound = "true";
+  map.addEventListener("pointermove", mapTooltipHoverOver);
+  map.addEventListener("pointerleave", mapTooltipHoverOut);
+  map.addEventListener("pointerdown", mapTooltipHoverOver);
+}
+
+function ensureMapLoadedAndFeed(period) {
+  const map = document.querySelector("svg.map");
+  if (!map) return;
+  attachMapListeners(map);
+  if (map.querySelector("path")) {
+    feedMapData(period);
+    return;
+  }
+  loadMapSvg(map).then(function () {
+    feedMapData(currentStatsPeriod || period);
+  });
+}
+
 // add data to the map
 function feedMapData(period) {
   const map = document.querySelector("svg.map");
   if (!map) return;
+  attachMapListeners(map);
   const paths = map.querySelectorAll("path");
   if (!paths || !paths.length) return;
 
-  let raw = [];
-  try {
-    raw = JSON.parse(map.dataset[period || "day"] || "[]");
-  } catch (_) {
-    raw = [];
-  }
-  if (!Array.isArray(raw)) raw = [];
+  const raw = parsePeriodDataset(map, period || "day");
 
   const nameById = Object.create(null);
   for (let i = 0; i < paths.length; ++i) {
@@ -481,15 +583,22 @@ function feedMapData(period) {
   const denom = maxMapped > 0 ? maxMapped : 1;
 
   for (let i = 0; i < paths.length; ++i) {
-    const id = String(paths[i].dataset.id || "").toLowerCase();
+    const pathEl = paths[i];
+    const id = String(pathEl.dataset.id || "").toLowerCase();
     const views = countsById[id] || 0;
-    paths[i].dataset.views = String(views);
-    for (let j = 0; j < 7; j++) {
-      paths[i].classList.remove(`color-${j}`);
+    pathEl.dataset.views = String(views);
+
+    const prevColor = pathEl.dataset.colorClass;
+    if (prevColor) {
+      pathEl.classList.remove(prevColor);
     }
+
     if (views > 0) {
-      const level = Math.min(6, Math.max(1, Math.ceil((views / denom) * 6)));
-      paths[i].classList.add(`color-${level}`);
+      const nextColor = `color-${Math.min(6, Math.max(1, Math.ceil((views / denom) * 6)))}`;
+      pathEl.classList.add(nextColor);
+      pathEl.dataset.colorClass = nextColor;
+    } else {
+      delete pathEl.dataset.colorClass;
     }
   }
 
@@ -497,51 +606,90 @@ function feedMapData(period) {
   renderMapCountriesList(aggregatedEntries, nameById);
 }
 
+function getMapTooltip() {
+  if (cachedMapTooltip && cachedMapTooltip.isConnected) {
+    return cachedMapTooltip;
+  }
+  cachedMapTooltip = document.getElementById("map-tooltip");
+  return cachedMapTooltip;
+}
+
+function flushTooltipPosition() {
+  mapTooltipRafId = 0;
+  const tooltip = getMapTooltip();
+  if (!tooltip || !activeMapPath) return;
+  const pad = 12;
+  const halfW = cachedTooltipHalfWidth;
+  const clampedX = Math.min(Math.max(pendingTooltipX, halfW + pad), window.innerWidth - halfW - pad);
+  const clampedY = Math.max(pendingTooltipY, 44);
+  tooltip.style.left = clampedX + "px";
+  tooltip.style.top = clampedY + "px";
+}
+
+function scheduleTooltipPosition(clientX, clientY) {
+  pendingTooltipX = typeof clientX === "number" ? clientX : 0;
+  pendingTooltipY = typeof clientY === "number" ? clientY : 0;
+  if (typeof window.requestAnimationFrame === "function") {
+    if (!mapTooltipRafId) {
+      mapTooltipRafId = window.requestAnimationFrame(flushTooltipPosition);
+    }
+  } else {
+    flushTooltipPosition();
+  }
+}
+
 // handle map tooltip hover (uses top-layer popover="manual" when supported)
 function mapTooltipHoverOver(evt) {
   const e = evt || window.event;
-  const tooltip = document.querySelector("#map-tooltip");
+  const tooltip = getMapTooltip();
   if (!tooltip || !e || !e.target) return;
-  const target = e.target.closest ? e.target.closest("path[data-id]") : e.target;
+
+  const rawTarget = e.target;
+  const target = rawTarget.tagName && rawTarget.tagName.toLowerCase() === "path" && rawTarget.dataset && rawTarget.dataset.id
+    ? rawTarget
+    : (rawTarget.closest ? rawTarget.closest("path[data-id]") : null);
+
   if (!target || !target.dataset || !target.dataset.id) {
     mapTooltipHoverOut();
     return;
   }
 
-  if (activeMapPath && activeMapPath !== target) {
-    activeMapPath.classList.remove("active");
-  }
-  activeMapPath = target;
-  target.classList.add("active");
+  if (activeMapPath !== target) {
+    if (activeMapPath) {
+      activeMapPath.classList.remove("active");
+    }
+    activeMapPath = target;
+    target.classList.add("active");
 
-  const name = target.getAttribute("aria-label") || target.dataset.id.toUpperCase();
-  const views = target.dataset.views || "0";
-  tooltip.textContent = `${name}: ${views}`;
+    const name = target.getAttribute("aria-label") || target.dataset.id.toUpperCase();
+    const views = target.dataset.views || "0";
+    tooltip.textContent = `${name}: ${views}`;
 
-  if (typeof tooltip.showPopover === "function") {
-    try {
-      if (!tooltip.matches(":popover-open")) {
-        tooltip.showPopover();
+    if (typeof tooltip.showPopover === "function") {
+      try {
+        if (!tooltip.matches(":popover-open")) {
+          tooltip.showPopover();
+        }
+      } catch (_) {
+        tooltip.classList.add("visible");
       }
-    } catch (_) {
+    } else {
       tooltip.classList.add("visible");
     }
-  } else {
-    tooltip.classList.add("visible");
+
+    cachedTooltipHalfWidth = (tooltip.offsetWidth || 80) / 2;
   }
 
-  const x = typeof e.clientX === "number" ? e.clientX : 0;
-  const y = typeof e.clientY === "number" ? e.clientY : 0;
-  const pad = 12;
-  const halfW = (tooltip.offsetWidth || 80) / 2;
-  const clampedX = Math.min(Math.max(x, halfW + pad), window.innerWidth - halfW - pad);
-  const clampedY = Math.max(y, 44);
-  tooltip.style.left = clampedX + "px";
-  tooltip.style.top = clampedY + "px";
+  scheduleTooltipPosition(e.clientX, e.clientY);
 }
 
 function mapTooltipHoverOut() {
-  const tooltip = document.querySelector("#map-tooltip");
+  if (mapTooltipRafId && typeof window.cancelAnimationFrame === "function") {
+    window.cancelAnimationFrame(mapTooltipRafId);
+  }
+  mapTooltipRafId = 0;
+
+  const tooltip = getMapTooltip();
   if (tooltip) {
     if (typeof tooltip.hidePopover === "function") {
       try {
@@ -573,43 +721,48 @@ document.addEventListener("pointerdown", function (evt) {
 });
 
 function destroyCharts() {
-  dyslinksCharts.forEach(function (chart) {
-    try {
-      chart.destroy();
-    } catch (_) {
-      // ignore destroy errors
+  const keys = Object.keys(dyslinksCharts);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    const chart = dyslinksCharts[key];
+    if (chart) {
+      try {
+        chart.destroy();
+      } catch (_) {
+        // ignore destroy errors
+      }
+      dyslinksCharts[key] = null;
     }
-  });
-  dyslinksCharts = [];
+  }
 }
 
 // create stats charts
-const MAX_CHART_RETRIES = 50;
-function createCharts(attempts) {
-  const retryCount = typeof attempts === "number" ? attempts : 0;
+function createCharts() {
   if (typeof Chart === "undefined") {
-    if (retryCount < MAX_CHART_RETRIES) {
-      setTimeout(function () { createCharts(retryCount + 1); }, 100);
-    }
     return;
   }
   if (Chart.defaults && Chart.defaults.font) {
     Chart.defaults.font.family = CHART_FONT_FAMILY;
   }
-  destroyCharts();
-  createViewsChart();
-  createBrowsersChart();
-  createReferrersChart();
-  createOsChart();
+
   const activeBtn = document.querySelector("#stats .stats-nav button[aria-pressed='true']")
     || document.querySelector("#stats .stats-nav button.active");
-  feedMapData(activeBtn ? activeBtn.dataset.period : "day");
+  currentStatsPeriod = activeBtn && activeBtn.dataset && activeBtn.dataset.period ? activeBtn.dataset.period : "day";
+
+  const theme = getChartTheme();
+
+  destroyCharts();
+  createViewsChart(currentStatsPeriod, theme);
+  createHorizontalBarChart("browsers", "canvas.browsers", beautifyBrowserName, currentStatsPeriod, theme);
+  createReferrersChart(currentStatsPeriod, theme);
+  createHorizontalBarChart("os", "canvas.os", beautifyOsName, currentStatsPeriod, theme);
+  ensureMapLoadedAndFeed(currentStatsPeriod);
 }
 
-// re-theme charts automatically when user toggles dark/light mode
+// re-theme existing charts in place when user toggles dark/light mode
 window.addEventListener("dyslinks:themechange", function () {
   if (document.querySelector("#stats canvas")) {
-    createCharts();
+    updateChartsTheme();
   }
 });
 
@@ -633,6 +786,8 @@ document.addEventListener("htmx:configRequest", function (evt) {
 
 document.addEventListener("htmx:afterSwap", function (evt) {
   if (evt.target && evt.target.id === "stats-section") {
+    mapTooltipHoverOut();
+    cachedMapTooltip = null;
     if (typeof trimText === "function") trimText(".stats-info p", 80);
     if (typeof formatDateHour === "function") formatDateHour("#stats .last-update-value");
     createCharts();
@@ -643,19 +798,5 @@ document.addEventListener("click", function (evt) {
   const btn = evt.target && evt.target.closest ? evt.target.closest("[data-action='stats-period']") : null;
   if (btn) {
     changeStatsPeriod({ currentTarget: btn, target: evt.target });
-  }
-});
-
-document.addEventListener("mousemove", function (evt) {
-  if (evt.target && evt.target.closest && evt.target.closest("svg.map")) {
-    mapTooltipHoverOver(evt);
-  } else if (activeMapPath) {
-    mapTooltipHoverOut();
-  }
-});
-
-document.addEventListener("pointerdown", function (evt) {
-  if (evt.target && evt.target.closest && evt.target.closest("svg.map")) {
-    mapTooltipHoverOver(evt);
   }
 });

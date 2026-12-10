@@ -1,4 +1,4 @@
-const { differenceInDays, differenceInHours, differenceInMonths, differenceInMilliseconds, addDays, subHours, subDays, subMonths, format } = require("date-fns");
+const { differenceInDays, differenceInHours, differenceInMonths, differenceInMilliseconds, subHours, subDays, subMonths, format } = require("date-fns");
 const { customAlphabet } = require("nanoid");
 const crypto = require("node:crypto");
 const JWT = require("jsonwebtoken");
@@ -243,29 +243,33 @@ const customAlphabetEscaped = env.LINK_CUSTOM_ALPHABET
 const customAlphabetRegex = new RegExp(`^[${customAlphabetEscaped}_-]+$`);
 const customAddressRegex = new RegExp("^[a-zA-Z0-9-_]+$");
 
+// Precomputed cost-12 bcrypt hash for constant-time dummy comparisons on missing accounts
+const DUMMY_BCRYPT_HASH = "$2b$12$IjGmw2Tcf09BuXnCNMK4Hu2VgaNH.sThBpQT655UkWs.Z4txRLs/.";
+
 function isAdmin(user) {
   return user.role === ROLES.ADMIN;
 }
 
 function signToken(user) {
+  const iat = Math.floor(Date.now() / 1000);
   return JWT.sign(
-      {
-        iss: "ApiAuth",
-        sub: user.id,
-        ver: user.token_version ?? 0,
-        iat: parseInt((new Date().getTime() / 1000).toFixed(0)),
-        exp: parseInt((addDays(new Date(), 7).getTime() / 1000).toFixed(0))
-      },
-      env.JWT_SECRET,
-      { algorithm: "HS256" }
-    )
+    {
+      iss: "ApiAuth",
+      sub: user.id,
+      ver: user.token_version ?? 0,
+      iat,
+      exp: iat + 60 * 60 * 24 * 7,
+    },
+    env.JWT_SECRET,
+    { algorithm: "HS256" }
+  );
 }
 
 function setToken(res, token) {
   res.cookie("token", token, {
     maxAge: 1000 * 60 * 60 * 24 * 7, // expire after seven days
     httpOnly: true,
-    secure: env.isProd && !isLocalDomain(env.DEFAULT_DOMAIN),
+    secure: env.isProd && !IS_LOCAL_DEFAULT_DOMAIN,
     sameSite: "Lax"
   });
 }
@@ -273,21 +277,35 @@ function setToken(res, token) {
 function deleteCurrentToken(res) {
   res.clearCookie("token", {
     httpOnly: true,
-    secure: env.isProd && !isLocalDomain(env.DEFAULT_DOMAIN),
+    secure: env.isProd && !IS_LOCAL_DEFAULT_DOMAIN,
     sameSite: "Lax"
   });
 }
 
 function generateRandomPassword() {
-  // 24-64 characters.
-  const length = Math.floor(Math.random() * 41 ) + 24;
-  return [...crypto.randomBytes(length)].map(byte => String.fromCharCode((byte % 93) + 33)).join("");
+  // 24-64 characters, printable ASCII 33..125 inclusive
+  const length = crypto.randomInt(24, 65);
+  let password = "";
+  for (let i = 0; i < length; i++) {
+    password += String.fromCharCode(crypto.randomInt(33, 126));
+  }
+  return password;
+}
+
+function generateRandomSlug() {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const address = nanoid();
+    if (!preservedURLsSet.has(address.toLowerCase())) {
+      return address;
+    }
+  }
+  throw new CustomError("Could not generate a unique short link.", 500);
 }
 
 async function generateId(query, domain_id) {
   for (let attempt = 0; attempt < 10; attempt++) {
     const address = nanoid();
-    if (preservedURLs.some(url => url.toLowerCase() === address.toLowerCase())) {
+    if (preservedURLsSet.has(address.toLowerCase())) {
       continue;
     }
     const link = await query.link.find({ address, domain_id });
@@ -365,7 +383,7 @@ function normalizeHostHeader(hostHeader, defaultDomain = env.DEFAULT_DOMAIN) {
     }
   }
 
-  const defaultHost = normalizeHostname(defaultDomain);
+  const defaultHost = defaultDomain === env.DEFAULT_DOMAIN ? DEFAULT_HOST : normalizeHostname(defaultDomain);
   const defaultHasPort = /:(\d+)$/.test(defaultHost.replace(/^\[[^\]]+\]/, ""));
   const isDefaultPort = port === "80" || port === "443";
   const host = port && (defaultHasPort || !isDefaultPort)
@@ -384,15 +402,19 @@ function isLocalDomain(domain) {
   return /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(clean);
 }
 
+const DEFAULT_DOMAIN_CLEAN = cleanDefaultDomain();
+const DEFAULT_HOST = normalizeHostname(DEFAULT_DOMAIN_CLEAN);
+const IS_LOCAL_DEFAULT_DOMAIN = isLocalDomain(DEFAULT_DOMAIN_CLEAN);
+
 function getSiteURL() {
-  const defaultDomain = cleanDefaultDomain();
-  const protocol = !env.isDev && !isLocalDomain(defaultDomain) ? "https://" : "http://";
-  return `${protocol}${defaultDomain}`;
+  const protocol = !env.isDev && !IS_LOCAL_DEFAULT_DOMAIN ? "https://" : "http://";
+  return `${protocol}${DEFAULT_DOMAIN_CLEAN}`;
 }
 
 function getShortURL(address, domain) {
-  const host = domain ? String(domain).trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "") : cleanDefaultDomain();
-  const protocol = (env.CUSTOM_DOMAIN_USE_HTTPS || !domain) && !env.isDev && !isLocalDomain(host) ? "https://" : "http://";
+  const host = domain ? String(domain).trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "") : DEFAULT_DOMAIN_CLEAN;
+  const isLocal = domain ? isLocalDomain(host) : IS_LOCAL_DEFAULT_DOMAIN;
+  const protocol = (env.CUSTOM_DOMAIN_USE_HTTPS || !domain) && !env.isDev && !isLocal ? "https://" : "http://";
   const link = `${host}/${address}`;
   const url = `${protocol}${link}`;
   return { address, link, url };
@@ -400,7 +422,7 @@ function getShortURL(address, domain) {
 
 function statsObjectToArray(obj) {
   const objToArr = (key) =>
-    Array.from(Object.keys(obj[key]))
+    Object.keys(obj[key])
       .map((name) => ({
         name,
         value: obj[key][name]
@@ -507,6 +529,8 @@ const preservedURLs = [
   "scripts",
   "pricing"
 ];
+
+const preservedURLsSet = new Set(preservedURLs.map(u => u.toLowerCase()));
 
 function parseBooleanQuery(query) {
   if (query === "true" || query === true) return true;
@@ -683,10 +707,6 @@ const sanitize = {
   }
 };
 
-function sleep(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
-
 function removeWww(host) {
   return host?.replace(/^www\./i, "");
 };
@@ -782,20 +802,19 @@ function registerHandlebarsHelpers() {
 // grab custom styles file name from the custom/css folder
 const custom_css_file_names = [];
 const customCSSPath = path.join(__dirname, "../../custom/css");
-const customCSSExists = fs.existsSync(customCSSPath);
-if (customCSSExists) {
-  fs.readdir(customCSSPath, function(error, files) {
-    if (error) {
-      console.warn("Could not read the custom CSS folder:", error);
-    } else {
-      files.forEach(function(file_name) {
-        if (file_name.endsWith(".css")) {
-          custom_css_file_names.push(file_name);
-        }
-      });
+if (fs.existsSync(customCSSPath)) {
+  try {
+    for (const file_name of fs.readdirSync(customCSSPath)) {
+      if (file_name.endsWith(".css")) {
+        custom_css_file_names.push(file_name);
+      }
     }
-  })
+  } catch (error) {
+    console.warn("Could not read the custom CSS folder:", error);
+  }
 }
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function getCustomCSSFileNames() {
   return custom_css_file_names;
@@ -807,10 +826,14 @@ module.exports = {
   customAlphabetRegex,
   CustomError,
   dateToUTC,
+  DEFAULT_DOMAIN_CLEAN,
+  DEFAULT_HOST,
   deleteCurrentToken,
+  DUMMY_BCRYPT_HASH,
   escapeHtml,
   generateId,
   generateRandomPassword,
+  generateRandomSlug,
   getCustomCSSFileNames,
   getDifferenceFunction,
   getInitStats,
@@ -820,6 +843,7 @@ module.exports = {
   getUseragentBrowser,
   getUseragentOS,
   hashApiKey,
+  IS_LOCAL_DEFAULT_DOMAIN,
   isAdmin,
   isHashedApiKey,
   isHttpUrl,
@@ -834,14 +858,15 @@ module.exports = {
   parseDatetime,
   parseTimestamps,
   preservedURLs,
+  preservedURLsSet,
   registerHandlebarsHelpers,
   removeWww,
   sanitize,
   setToken,
   signToken,
-  sleep,
   statsObjectToArray,
   timingSafeStringEqual,
   urlRegex,
+  UUID_REGEX,
   ...knexUtils,
 }

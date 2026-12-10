@@ -1,3 +1,4 @@
+const { parsePositiveInt32 } = require("./helpers");
 const { addMinutes } = require("date-fns");
 const { randomUUID } = require("node:crypto");
 
@@ -24,13 +25,6 @@ function applyMatchConditions(queryBuilder, match) {
       queryBuilder.andWhere(key, value);
     }
   });
-}
-
-function parsePositiveInt32(value) {
-  const trimmed = String(value).trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const parsed = Number(trimmed);
-  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 2_147_483_647 ? parsed : null;
 }
 
 function normalizeEmail(email) {
@@ -217,20 +211,7 @@ function normalizeMatch(match) {
   return newMatch;
 }
 
-async function getAdmin(match, params) {
-  const query = knex("users")
-    .select(...selectable_admin)
-    .select("l.links_count")
-    .select("d.domains")
-    .fromRaw("users")
-    .where(normalizeMatch(match))
-    .offset(params.skip)
-    .limit(params.limit)
-    .orderBy("users.id", "desc")
-    .groupBy(1)
-    .groupBy("l.links_count")
-    .groupBy("d.domains");
-  
+function applyAdminFilters(query, params) {
   if (params?.search) {
     const parsedUserId = parsePositiveInt32(params.search);
     if (parsedUserId === null) {
@@ -241,68 +222,95 @@ async function getAdmin(match, params) {
   }
 
   if (params?.domains !== undefined) {
-    query.andWhere("d.domains", params?.domains ? "is not" : "is", null);
+    const domainsSubquery = function () {
+      this.select(1).from("domains").whereRaw("domains.user_id = users.id");
+    };
+    if (params.domains) {
+      query.whereExists(domainsSubquery);
+    } else {
+      query.whereNotExists(domainsSubquery);
+    }
   }
 
   if (params?.links !== undefined) {
-    query.andWhere("links_count", params?.links ? "is not" : "is", null);
+    const linksSubquery = function () {
+      this.select(1).from("links").whereRaw("links.user_id = users.id");
+    };
+    if (params.links) {
+      query.whereExists(linksSubquery);
+    } else {
+      query.whereNotExists(linksSubquery);
+    }
   }
-  
+}
+
+async function getAdmin(match, params) {
+  const query = knex("users")
+    .select(...selectable_admin)
+    .where(normalizeMatch(match))
+    .offset(params.skip)
+    .limit(params.limit)
+    .orderBy("users.id", "desc");
+
+  applyAdminFilters(query, params);
+
+  const users = await query;
+  if (users.length === 0) {
+    return [];
+  }
+
+  const userIds = users.map((u) => u.id);
+  const needLinks = params?.links === undefined || Boolean(params.links);
+  const needDomains = params?.domains === undefined || Boolean(params.domains);
+
   const domainsAgg = knex.isMySQL
     ? knex.raw("group_concat(address SEPARATOR ', ') AS domains")
     : knex.isSQLite
     ? knex.raw("group_concat(address, ', ') AS domains")
     : knex.raw("string_agg(address, ', ') AS domains");
 
-  query.leftJoin(
-    knex("domains")
-      .select("user_id", domainsAgg)
-      .groupBy("user_id")
-      .as("d"),
-    "users.id",
-    "d.user_id"
-  );
-  query.leftJoin(
-    knex("links").select("user_id").count("* as links_count").groupBy("user_id").as("l"),
-    "users.id",
-    "l.user_id"
-  );
+  const linksByUserId = new Map();
+  const domainsByUserId = new Map();
 
-  return query;
+  for (let i = 0; i < userIds.length; i += 500) {
+    const chunk = userIds.slice(i, i + 500);
+    const [linkRows, domainRows] = await Promise.all([
+      needLinks
+        ? knex("links")
+            .select("user_id")
+            .count("* as links_count")
+            .whereIn("user_id", chunk)
+            .groupBy("user_id")
+        : [],
+      needDomains
+        ? knex("domains")
+            .select("user_id", domainsAgg)
+            .whereIn("user_id", chunk)
+            .groupBy("user_id")
+        : []
+    ]);
+
+    for (const row of linkRows) {
+      linksByUserId.set(row.user_id, row.links_count);
+    }
+    for (const row of domainRows) {
+      domainsByUserId.set(row.user_id, row.domains);
+    }
+  }
+
+  return users.map((user) => ({
+    ...user,
+    links_count: linksByUserId.get(user.id) ?? null,
+    domains: domainsByUserId.get(user.id) ?? null
+  }));
 }
 
 async function totalAdmin(match, params) {
   const query = knex("users")
     .count("* as count")
-    .fromRaw("users")
     .where(normalizeMatch(match));
 
-  if (params?.search) {
-    const parsedUserId = parsePositiveInt32(params.search);
-    if (parsedUserId === null) {
-      knexUtils.whereLikeEscaped(query, "users.email", params.search);
-    } else {
-      query.andWhere("users.id", parsedUserId);
-    }
-  }
-
-  if (params?.domains !== undefined) {
-    query.leftJoin(
-      knex("domains").distinct("user_id").whereNotNull("user_id").as("d"),
-      "users.id",
-      "d.user_id"
-    );
-    query.andWhere("d.user_id", params.domains ? "is not" : "is", null);
-  }
-
-  if (params?.links !== undefined) {
-    query.leftJoin(
-      knex("links").distinct("user_id").whereNotNull("user_id").as("l"),
-      "users.id",
-      "l.user_id"
-    );
-    query.andWhere("l.user_id", params.links ? "is not" : "is", null);
-  }
+  applyAdminFilters(query, params);
 
   const [{ count }] = await query;
 

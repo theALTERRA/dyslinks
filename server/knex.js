@@ -60,6 +60,4 @@ db.isPostgres = isPostgres;
 db.isSQLite = isSQLite;
 db.isMySQL = isMySQL;
 
-db.compatibleILIKE = "andWhereILike";
-
 module.exports = db;

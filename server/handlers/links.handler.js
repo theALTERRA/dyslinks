@@ -1,9 +1,8 @@
 const { differenceInSeconds } = require("date-fns");
-const promisify = require("node:util").promisify;
+const { lookup: dnsLookup } = require("node:dns/promises");
 const bcrypt = require("bcryptjs");
 const geoip = require("geoip-lite");
 const { isbot } = require("isbot");
-const dns = require("node:dns");
 
 const validators = require("./validators.handler");
 const auth = require("./auth.handler");
@@ -17,7 +16,6 @@ const utils = require("../utils");
 const env = require("../env");
 
 const CustomError = utils.CustomError;
-const dnsLookup = promisify(dns.lookup);
 
 async function get(req, res) {
   const { limit, skip } = req.context;
@@ -37,7 +35,10 @@ async function get(req, res) {
   ]);
 
   if (req.isHTML) {
-    res.render("partials/links/table", {
+    const view = req.headers["hx-request"] === "true"
+      ? "partials/links/rows"
+      : "partials/links/table";
+    res.render(view, {
       total,
       limit,
       skip,
@@ -74,7 +75,7 @@ async function getAdmin(req, res) {
   
   // if domain is equal to the default domain,
   // it means admins is looking for links with the default domain (no custom user domain)
-  if (typeof domain === "string" && utils.normalizeHostname(domain) === utils.normalizeHostname(env.DEFAULT_DOMAIN)) {
+  if (typeof domain === "string" && utils.normalizeHostname(domain) === utils.DEFAULT_HOST) {
     domain = undefined;
     match.domain_id = null;
   }
@@ -87,7 +88,10 @@ async function getAdmin(req, res) {
   const links = data.map(utils.sanitize.link_admin);
 
   if (req.isHTML) {
-    res.render("partials/admin/links/table", {
+    const view = req.headers["hx-request"] === "true" && req.headers["hx-target"] === "admin-table-body"
+      ? "partials/admin/links/rows"
+      : "partials/admin/links/table";
+    res.render(view, {
       total,
       total_formatted: total.toLocaleString("en-US"),
       limit,
@@ -122,7 +126,7 @@ async function create(req, res) {
   const targetDomain = utils.normalizeHostname(URL.parse(target)?.hostname);
   const shouldReuse = reuse === true && !!req.user;
 
-  const tasks = await Promise.all([
+  const [existingLink, existingCustomUrl] = await Promise.all([
     shouldReuse &&
       query.link.find({
         target,
@@ -134,14 +138,12 @@ async function create(req, res) {
         address: customurl,
         domain_id
       }),
-    !customurl && utils.generateId(query, domain_id),
     validators.bannedDomain(targetDomain),
     validators.bannedHost(targetDomain)
   ]);
   
   // if "reuse" is true, try to return
   // the existent URL without creating one (unless banned or expired)
-  const existingLink = tasks[0];
   const isExistingExpired = existingLink?.expire_in && utils.parseDatetime(existingLink.expire_in) < new Date();
   if (existingLink && !existingLink.banned && !isExistingExpired) {
     if (req.isHTML) {
@@ -157,14 +159,14 @@ async function create(req, res) {
   }
   
   // Check if custom link already exists
-  if (tasks[1]) {
+  if (existingCustomUrl) {
     const error = "Custom URL is already in use.";
     res.locals.errors = { customurl: error };
     throw new CustomError(error, 400);
   }
 
   // Create new link (retry on rare concurrent auto-generated slug collision)
-  let address = customurl || tasks[2];
+  let address = customurl || utils.generateRandomSlug();
   let link;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
@@ -190,7 +192,7 @@ async function create(req, res) {
       if (attempt === 2) {
         throw new CustomError("Could not generate a unique short link. Please try again.", 500);
       }
-      address = await utils.generateId(query, domain_id);
+      address = utils.generateRandomSlug();
     }
   }
 
@@ -208,7 +210,7 @@ async function create(req, res) {
   
   return res
     .status(201)
-    .send(utils.sanitize.link({ ...link }));
+    .send(utils.sanitize.link(link));
 }
 
 async function editLink(req, res, { template, sanitizeHtml }) {
@@ -336,7 +338,7 @@ async function editLink(req, res, { template, sanitizeHtml }) {
   }
 
   if (req.isHTML) {
-    const sanitized = sanitizeHtml({ ...updatedLink });
+    const sanitized = sanitizeHtml(updatedLink);
     const initial_expire_in = expire_in === null
       ? ""
       : (typeof req.rawExpireIn === "string" ? req.rawExpireIn : sanitized.edit_expire_in);
@@ -350,7 +352,7 @@ async function editLink(req, res, { template, sanitizeHtml }) {
     return;
   }
 
-  return res.status(200).send(utils.sanitize.link({ ...updatedLink }));
+  return res.status(200).send(utils.sanitize.link(updatedLink));
 }
 
 function edit(req, res) {
@@ -660,16 +662,11 @@ function enqueueVisit(req, link) {
 
 async function redirect(req, res, next) {
   const normalizedPath = req.path.replace(/^\/+/, "").toLowerCase();
-  const isPreservedUrl = utils.preservedURLs.some(
-    item => item.toLowerCase() === normalizedPath
-  );
-
-  if (isPreservedUrl) return next();
+  if (utils.preservedURLsSet.has(normalizedPath)) return next();
 
   // 1. If custom domain, get domain info
-  const defaultHost = utils.normalizeHostname(env.DEFAULT_DOMAIN);
-  const { host, hostname } = utils.normalizeHostHeader(req.headers.host, env.DEFAULT_DOMAIN);
-  const isCustomHost = !!host && host !== defaultHost;
+  const { host, hostname } = utils.normalizeHostHeader(req.headers.host);
+  const isCustomHost = !!host && host !== utils.DEFAULT_HOST;
   const domain = isCustomHost
     ? await query.domain.find({ address: hostname })
     : null;
@@ -841,9 +838,8 @@ async function redirectProtected(req, res) {
 };
 
 async function redirectCustomDomainHomepage(req, res, next) {
-  const defaultHost = utils.normalizeHostname(env.DEFAULT_DOMAIN);
-  const { host, hostname } = utils.normalizeHostHeader(req.headers.host, env.DEFAULT_DOMAIN);
-  if (!host || host === defaultHost) {
+  const { host, hostname } = utils.normalizeHostHeader(req.headers.host);
+  if (!host || host === utils.DEFAULT_HOST) {
     next();
     return;
   }
@@ -861,7 +857,7 @@ async function redirectCustomDomainHomepage(req, res, next) {
   const pathName = path.replace(/^\/+/, "").split("/")[0].toLowerCase();
   if (
     path === "/" ||
-    (pathName !== "banned" && utils.preservedURLs.some(item => item.toLowerCase() === pathName))
+    (pathName !== "banned" && utils.preservedURLsSet.has(pathName))
   ) {
     const domain = await query.domain.find({ address: hostname });
     if (domain?.banned) {
@@ -896,7 +892,7 @@ async function stats(req, res) {
     throw new CustomError("Link could not be found.", 404);
   }
 
-  const stats = await query.visit.find({ link_id: link.id }, link.visit_count);
+  const stats = await query.visit.find({ link_id: link.id });
 
   if (!stats) {
     throw new CustomError("Could not get the short link stats. Try again later.");

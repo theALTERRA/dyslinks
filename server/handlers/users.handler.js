@@ -38,18 +38,24 @@ async function setDefaultDomain(req, res) {
 
   req.user.default_domain_id = updatedUser.default_domain_id;
 
-  const canUseOwn = !env.DISALLOW_CUSTOM_DOMAINS || req.user.admin;
-  const [ownDomains, availableDomains] = await Promise.all([
-    canUseOwn ? query.domain.get({ user_id: req.user.id }) : Promise.resolve([]),
-    query.domain.getForUser(req.user.id, { includeOwn: canUseOwn })
-  ]);
-
-  const user_default_domain = locals.resolveUserDefaultDomain(updatedUser, availableDomains);
+  const user_default_domain = domain ? domain.address : utils.DEFAULT_DOMAIN_CLEAN;
 
   if (req.isHTML) {
+    const canUseOwn = !env.DISALLOW_CUSTOM_DOMAINS || req.user.admin;
+    let domains = res.locals.domains;
+    let shortenerDomains = res.locals.shortener_domains;
+    if (!Array.isArray(shortenerDomains) || (canUseOwn && !Array.isArray(domains))) {
+      const [ownDomains, availableDomains] = await Promise.all([
+        canUseOwn ? query.domain.get({ user_id: req.user.id }) : Promise.resolve([]),
+        query.domain.getForUser(req.user.id, { includeOwn: canUseOwn })
+      ]);
+      domains = ownDomains.map(utils.sanitize.domain);
+      shortenerDomains = availableDomains.map(utils.sanitize.domain);
+    }
+
     res.render("partials/settings/domain/default_domain", {
-      domains: ownDomains.map(utils.sanitize.domain),
-      shortener_domains: availableDomains.map(utils.sanitize.domain),
+      domains,
+      shortener_domains: shortenerDomains,
       user_default_domain,
       swap_oob_table: canUseOwn,
       success: "Default domain has been updated."
@@ -147,7 +153,10 @@ async function getAdmin(req, res) {
   const users = data.map(utils.sanitize.user_admin);
     
   if (req.isHTML) {
-    res.render("partials/admin/users/table", {
+    const view = req.headers["hx-request"] === "true" && req.headers["hx-target"] === "admin-table-body"
+      ? "partials/admin/users/rows"
+      : "partials/admin/users/table";
+    res.render(view, {
       total,
       total_formatted: total.toLocaleString("en-US"),
       limit,

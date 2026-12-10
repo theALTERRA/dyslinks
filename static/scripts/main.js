@@ -348,13 +348,27 @@ function formatDateHour(selector) {
 }
 
 // lazy-load qrcode.min.js only when user opens a QR code dialog (self-hosted, CSP 'self' safe)
+const mainScriptVersion = (function () {
+  const src = typeof document !== "undefined" && document.currentScript && typeof document.currentScript.src === "string"
+    ? document.currentScript.src
+    : "";
+  const match = src.match(/[?&]v=([^&#]+)/);
+  if (!match) return "";
+  try {
+    return decodeURIComponent(match[1]);
+  } catch (_) {
+    return match[1];
+  }
+})();
 let qrLibPromise = null;
 function loadQRCodeLib() {
   if (typeof QRCode !== "undefined") return Promise.resolve();
   if (qrLibPromise) return qrLibPromise;
   qrLibPromise = new Promise(function (resolve, reject) {
     const script = document.createElement("script");
-    script.src = "/libs/qrcode.min.js";
+    script.src = mainScriptVersion
+      ? "/libs/qrcode.min.js?v=" + encodeURIComponent(mainScriptVersion)
+      : "/libs/qrcode.min.js";
     script.onload = resolve;
     script.onerror = function () {
       qrLibPromise = null;
@@ -1412,11 +1426,10 @@ document.body.addEventListener("htmx:load", function (evt) {
 
 document.body.addEventListener("htmx:afterSwap", function (evt) {
   const swapped = evt && evt.target ? evt.target : document;
-  syncLinkSelectionUI();
   syncPasswordToggles(swapped);
   syncPreservedFieldAria(swapped);
   syncEditRowExpanded(document);
-  scheduleRedirects(document);
+  scheduleRedirects(swapped);
   if (evt && evt.target) {
     let focusedInvalid = false;
     if (evt.target.querySelector) {
@@ -1433,21 +1446,9 @@ document.body.addEventListener("htmx:afterSwap", function (evt) {
   }
 });
 
-document.body.addEventListener("htmx:afterSettle", function (evt) {
-  const settled = evt && evt.target ? evt.target : document;
+document.body.addEventListener("htmx:afterSettle", function () {
   updateLinksNav();
   syncLinkSelectionUI();
-  syncPasswordToggles(settled);
-  syncPreservedFieldAria(settled);
-  syncEditRowExpanded(document);
-  scheduleRedirects(document);
-});
-
-document.body.addEventListener("htmx:afterOnLoad", function (evt) {
-  if (evt.target && evt.target.matches && evt.target.matches("[data-update-nav]")) {
-    updateLinksNav();
-    syncLinkSelectionUI();
-  }
 });
 
 document.body.addEventListener("htmx:beforeRequest", function (evt) {

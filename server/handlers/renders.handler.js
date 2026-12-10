@@ -1,12 +1,12 @@
 const query = require("../queries");
 const utils = require("../utils");
+const knex = require("../knex");
 const env = require("../env");
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NUMERIC_ID_REGEX = /^\d+$/;
 
 function getQueryUUID(req) {
-  return typeof req.query.id === "string" && UUID_REGEX.test(req.query.id) ? req.query.id : null;
+  return typeof req.query.id === "string" && utils.UUID_REGEX.test(req.query.id) ? req.query.id : null;
 }
 
 function getQueryNumericId(req) {
@@ -234,7 +234,7 @@ async function confirmLinksDelete(req, res) {
   const rawIds = Array.isArray(body.ids)
     ? body.ids
     : (typeof body.ids === "string" && body.ids.trim() ? [body.ids.trim()] : []);
-  const ids = [...new Set(rawIds.filter(id => typeof id === "string" && UUID_REGEX.test(id.trim())).map(id => id.trim()))].slice(0, 500);
+  const ids = [...new Set(rawIds.filter(id => typeof id === "string" && utils.UUID_REGEX.test(id.trim())).map(id => id.trim()))].slice(0, 500);
 
   if (!all && ids.length === 0) {
     return res.render("partials/links/dialog/message", {
@@ -364,7 +364,7 @@ async function confirmDomainBan(req, res) {
     });
   }
   const hasUser = !!domain.user_id;
-  const hasLink = await query.link.find({ domain_id: domain.id });
+  const hasLink = Boolean(await knex("links").select(1).where("domain_id", domain.id).first());
   res.render("partials/admin/dialog/ban_domain", {
     id: domain.id,
     address: domain.address,
@@ -382,7 +382,7 @@ async function confirmDomainDeleteAdmin(req, res) {
       message: "Could not find the domain."
     });
   }
-  const hasLink = await query.link.find({ domain_id: domain.id });
+  const hasLink = Boolean(await knex("links").select(1).where("domain_id", domain.id).first());
   res.render("partials/admin/dialog/delete_domain", {
     id: domain.id,
     address: domain.address,
@@ -409,7 +409,7 @@ async function getSupportEmail(req, res) {
 }
 
 async function linkEdit(req, res) {
-  const link = UUID_REGEX.test(req.params.id)
+  const link = utils.UUID_REGEX.test(req.params.id)
     ? await query.link.find({
         uuid: req.params.id,
         ...(!req.user.admin && { user_id: req.user.id })
@@ -422,7 +422,7 @@ async function linkEdit(req, res) {
 }
 
 async function linkEditAdmin(req, res) {
-  const link = UUID_REGEX.test(req.params.id)
+  const link = utils.UUID_REGEX.test(req.params.id)
     ? await query.link.find({
         uuid: req.params.id,
       })

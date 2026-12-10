@@ -3,7 +3,6 @@ const cors = require("cors");
 
 const validators = require("../handlers/validators.handler");
 const helpers = require("../handlers/helpers.handler");
-const asyncHandler = require("../utils/asyncHandler");
 const locals = require("../handlers/locals.handler");
 const link = require("../handlers/links.handler");
 const auth = require("../handlers/auth.handler");
@@ -14,21 +13,21 @@ const router = Router();
 router.get(
   "/",
   locals.viewTemplate("partials/links/table"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
+  auth.apikey,
+  auth.jwt,
   helpers.parseQuery,
-  asyncHandler(link.get)
+  link.get
 );
 
 router.get(
   "/admin",
   locals.viewTemplate("partials/admin/links/table"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
-  asyncHandler(auth.admin),
+  auth.apikey,
+  auth.jwt,
+  auth.admin,
   helpers.parseQuery,
   locals.adminTable,
-  asyncHandler(link.getAdmin)
+  link.getAdmin
 );
 
 router.options("/", cors());
@@ -37,80 +36,80 @@ router.post(
   "/",
   cors(),
   locals.viewTemplate("partials/shortener"),
-  asyncHandler(auth.apikey),
-  asyncHandler(env.DISALLOW_ANONYMOUS_LINKS ? auth.jwt : auth.jwtLoose),
+  auth.apikey,
+  env.DISALLOW_ANONYMOUS_LINKS ? auth.jwt : auth.jwtLoose,
   helpers.rateLimit({ window: 60, limit: 20, user: 60 }),
   locals.createLink,
   validators.createLink,
-  asyncHandler(helpers.verify),
-  asyncHandler(link.create)
+  helpers.verify,
+  link.create
 );
 
 router.patch(
   "/:id",
   locals.viewTemplate("partials/links/edit"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
+  auth.apikey,
+  auth.jwt,
   helpers.rateLimit({ window: 60, limit: 60 }),
   locals.editLink,
   validators.editLink,
-  asyncHandler(helpers.verify),
-  asyncHandler(link.edit)
+  helpers.verify,
+  link.edit
 );
 
 router.patch(
   "/admin/:id",
   locals.viewTemplate("partials/admin/links/edit"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
-  asyncHandler(auth.admin),
+  auth.apikey,
+  auth.jwt,
+  auth.admin,
   locals.editLink,
   validators.editLink,
-  asyncHandler(helpers.verify),
-  asyncHandler(link.editAdmin)
+  helpers.verify,
+  link.editAdmin
 );
 
 router.post(
   "/bulk-delete",
   locals.viewTemplate("partials/links/dialog/bulk_delete"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
+  auth.apikey,
+  auth.jwt,
   helpers.rateLimit({ window: 60, limit: 30 }),
   validators.bulkDeleteLinks,
-  asyncHandler(helpers.verify),
-  asyncHandler(link.bulkRemove)
+  helpers.verify,
+  link.bulkRemove
 );
 
 router.delete(
   "/:id",
   locals.viewTemplate("partials/links/dialog/delete"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
+  auth.apikey,
+  auth.jwt,
   validators.deleteLink,
-  asyncHandler(helpers.verify),
-  asyncHandler(link.remove)
+  helpers.verify,
+  link.remove
 );
 
 router.post(
   "/admin/ban/:id",
   locals.viewTemplate("partials/links/dialog/ban"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
-  asyncHandler(auth.admin),
+  auth.apikey,
+  auth.jwt,
+  auth.admin,
   validators.banLink,
-  asyncHandler(helpers.verify),
-  asyncHandler(link.ban)
+  helpers.verify,
+  link.ban
 );
 
 router.get(
   "/:id/stats",
   locals.viewTemplate("partials/stats"),
-  asyncHandler(auth.apikey),
-  asyncHandler(auth.jwt),
+  auth.apikey,
+  auth.jwt,
   helpers.rateLimit({ window: 60, limit: 30 }),
   validators.getStats,
-  asyncHandler(helpers.verify),
-  asyncHandler(link.stats)
+  helpers.verify,
+  link.stats
 );
 
 router.post(
@@ -119,8 +118,8 @@ router.post(
   locals.protected,
   helpers.rateLimit({ window: 60, limit: 10, key: "protected-link" }),
   validators.redirectProtected,
-  asyncHandler(helpers.verify),
-  asyncHandler(link.redirectProtected)
+  helpers.verify,
+  link.redirectProtected
 );
 
 router.post(
@@ -129,8 +128,8 @@ router.post(
   auth.featureAccess([env.MAIL_ENABLED, env.REPORT_EMAIL]),
   helpers.rateLimit({ window: 60, limit: 5 }),
   validators.reportLink,
-  asyncHandler(helpers.verify),
-  asyncHandler(link.report)
+  helpers.verify,
+  link.report
 );
 
 
