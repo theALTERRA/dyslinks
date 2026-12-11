@@ -50,12 +50,10 @@
     <div class="cell-stack">
       <span class="views-badge">
         {{> icons/activity}}
-        <span>{{visit_count}}</span>
+        <span>{{visit_count}}{{#if max_clicks_formatted}} / {{max_clicks_formatted}}{{/if}}</span>
       </span>
       {{#if is_click_limit_reached}}
         <p class="description">Limit reached</p>
-      {{else if max_clicks_formatted}}
-        <p class="description">Max {{max_clicks_formatted}}</p>
       {{/if}}
     </div>
   </td>

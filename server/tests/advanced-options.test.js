@@ -338,7 +338,7 @@ test("max_clicks validates inputs, enforces atomic click limit on redirect & pro
   assert.equal(afterLimitGet.status, 302);
   assert.equal(afterLimitGet.headers.location, "/404");
 
-  // HTML links table keeps plain views badge and shows muted "Max ..." / "Limit reached" subtitle
+  // HTML links table shows "views / max_clicks" in views badge and "Limit reached" once hit
   const activeLimited = await jsonRequest("/api/links", {
     method: "POST",
     headers: authHeaders,
@@ -356,9 +356,9 @@ test("max_clicks validates inputs, enforces atomic click limit on redirect & pro
     "HX-Request": "true",
   });
   assert.equal(tableRes.status, 200);
-  assert.match(tableRes.body, /<p class="description">Max 100<\/p>/);
+  assert.match(tableRes.body, /<span>0 \/ 100<\/span>/);
   assert.match(tableRes.body, /<p class="description">Limit reached<\/p>/);
-  assert.doesNotMatch(tableRes.body, /0\s*\/\s*100/);
+  assert.doesNotMatch(tableRes.body, /<p class="description">Max 100<\/p>/);
 });
 
 test("homepage renders redesigned advanced options cards with CSP-clean markup", async () => {
