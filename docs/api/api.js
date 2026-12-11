@@ -641,6 +641,40 @@ module.exports = {
       }
     },
     "/domains/{id}": {
+      patch: {
+        tags: ["domains"],
+        summary: "Update a custom domain's homepage",
+        description: "Update or clear the homepage redirect URL of a personal custom domain by UUID (pass `null` or `\"\"` to reset to `DEFAULT_DOMAIN`).",
+        parameters: [uuidIdParam],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/UpdateDomainBody"
+              }
+            }
+          }
+        },
+        responses: {
+          "200": {
+            description: "Updated domain",
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/Domain"
+                }
+              }
+            }
+          },
+          "400": { $ref: "#/components/responses/BadRequest" },
+          "401": { $ref: "#/components/responses/Unauthorized" },
+          "403": { $ref: "#/components/responses/Forbidden" },
+          "404": { $ref: "#/components/responses/NotFound" },
+          "429": { $ref: "#/components/responses/TooManyRequests" }
+        },
+        security: authSecurity
+      },
       delete: {
         tags: ["domains"],
         summary: "Delete a custom domain",
@@ -764,6 +798,39 @@ module.exports = {
       }
     },
     "/domains/admin/{id}": {
+      patch: {
+        tags: ["admin"],
+        summary: "Update a domain's homepage (Admin)",
+        description: "Update or clear the homepage redirect URL of any domain by numeric ID (pass `null` or `\"\"` to reset to `DEFAULT_DOMAIN`). Admin only.",
+        parameters: [numericIdParam],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/UpdateDomainBody"
+              }
+            }
+          }
+        },
+        responses: {
+          "200": {
+            description: "Updated domain",
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/Domain"
+                }
+              }
+            }
+          },
+          "400": { $ref: "#/components/responses/BadRequest" },
+          "401": { $ref: "#/components/responses/Unauthorized" },
+          "403": { $ref: "#/components/responses/Forbidden" },
+          "404": { $ref: "#/components/responses/NotFound" }
+        },
+        security: authSecurity
+      },
       delete: {
         tags: ["admin"],
         summary: "Delete a domain (Admin)",
@@ -864,6 +931,51 @@ module.exports = {
           "403": { $ref: "#/components/responses/Forbidden" }
         },
         security: authSecurity
+      }
+    },
+    "/auth/apikey": {
+      post: {
+        tags: ["users"],
+        summary: "Generate or regenerate API key",
+        description: "Generate a new API key for the authenticated user (replaces any existing key; returned once). Requires cookie session authentication.",
+        responses: {
+          "201": {
+            description: "Generated API key",
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/GenerateApiKeyResponse"
+                }
+              }
+            }
+          },
+          "401": { $ref: "#/components/responses/Unauthorized" },
+          "403": { $ref: "#/components/responses/Forbidden" },
+          "429": { $ref: "#/components/responses/TooManyRequests" }
+        },
+        security: [{ CookieAuth: [] }]
+      },
+      delete: {
+        tags: ["users"],
+        summary: "Revoke active API key",
+        description: "Immediately revoke and delete the authenticated user's active API key. Requires cookie session authentication.",
+        responses: {
+          "200": {
+            description: "API key revoked",
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          },
+          "400": { $ref: "#/components/responses/BadRequest" },
+          "401": { $ref: "#/components/responses/Unauthorized" },
+          "403": { $ref: "#/components/responses/Forbidden" },
+          "429": { $ref: "#/components/responses/TooManyRequests" }
+        },
+        security: [{ CookieAuth: [] }]
       }
     },
     "/users": {
@@ -1791,6 +1903,27 @@ module.exports = {
           homepage: {
             type: "string",
             maxLength: 2040
+          }
+        }
+      },
+      UpdateDomainBody: {
+        type: "object",
+        required: ["homepage"],
+        properties: {
+          homepage: {
+            type: "string",
+            maxLength: 2040,
+            nullable: true,
+            description: "Homepage redirect URL for the domain. Pass `null` or `\"\"` to clear and redirect to `DEFAULT_DOMAIN`."
+          }
+        }
+      },
+      GenerateApiKeyResponse: {
+        type: "object",
+        properties: {
+          apikey: {
+            type: "string",
+            description: "Newly generated API key (shown once)."
           }
         }
       },

@@ -481,6 +481,30 @@ async function generateApiKey(req, res) {
   return res.status(201).send({ apikey: rawApiKey });
 }
 
+async function revokeApiKey(req, res) {
+  if (!req.user.apikey) {
+    throw new CustomError("No active API key to revoke.", 400);
+  }
+
+  const user = await query.user.update({ id: req.user.id }, { apikey: null });
+
+  if (!user) {
+    throw new CustomError("Couldn't revoke API key. Please try again later.");
+  }
+
+  req.user.apikey = null;
+
+  if (req.isHTML) {
+    res.setHeader("HX-Reswap", "outerHTML");
+    res.render("partials/settings/apikey_delete_success", {
+      user: utils.sanitize.user_view(user),
+    });
+    return;
+  }
+
+  return res.status(200).send({ message: "API key revoked successfully." });
+}
+
 async function resetPassword(req, res) {
   const email = String(req.body.email).trim().toLowerCase();
   const user = await query.user.update(
@@ -708,6 +732,7 @@ module.exports = {
   newPassword,
   oidc,
   resetPassword,
+  revokeApiKey,
   signup,
   verifyConfirm,
 }

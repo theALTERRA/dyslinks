@@ -5,6 +5,20 @@
         {{> icons/stop}}
       </span>
     {{/if}}
+    <button
+      type="button"
+      class="action edit"
+      aria-label="Edit homepage for {{address}}"
+      data-tooltip="Edit homepage"
+      data-action="open-dialog" data-dialog="admin-table-dialog"
+      hx-get="/edit-domain-admin"
+      hx-target="#admin-table-dialog .content-wrapper"
+      hx-indicator="#admin-table-dialog"
+      hx-sync="#admin-table-dialog:replace"
+      hx-vals='{"id":"{{id}}"}'
+    >
+      {{> icons/pencil}}
+    </button>
     {{#unless banned}}
       <button
         type="button"

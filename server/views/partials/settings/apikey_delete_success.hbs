@@ -1,0 +1,13 @@
+<div class="content">
+  <div class="icon success" aria-hidden="true">
+    {{> icons/check}}
+  </div>
+  <h1 id="dialog-title" class="visually-hidden">API key revoked</h1>
+  <p role="status">
+    Your API key has been revoked.
+  </p>
+  <div class="buttons">
+    <button type="button" data-action="close-dialog" autofocus>Close</button>
+  </div>
+</div>
+{{> settings/apikey swap_oob=true}}

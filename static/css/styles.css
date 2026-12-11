@@ -1762,8 +1762,23 @@
     text-align: start;
   }
 
+  dialog.dialog .content p + form {
+    margin-block-start: 0.75rem;
+  }
+
   dialog.dialog .content .field {
     inline-size: 100%;
+  }
+
+  dialog.dialog .content p.field-hint {
+    font-size: 0.8125rem;
+    color: var(--secondary-text-color);
+    margin: 0.25rem 0 0;
+  }
+
+  dialog.dialog .content p.field-hint b {
+    color: var(--text-color);
+    font-weight: 600;
   }
 
   dialog.dialog .content input:is([type="text"], [type="password"], [type="email"], [type="url"]),
@@ -3602,11 +3617,11 @@
   table.data-table--admin-domains .domains-homepage { inline-size: 22%; }
   table.data-table--admin-domains .domains-created-at { inline-size: 14%; }
   table.data-table--admin-domains .domains-links-count { inline-size: 7.25rem; text-align: end; }
-  table.data-table--admin-domains .domains-actions { inline-size: 8.5rem; text-align: end; }
+  table.data-table--admin-domains .domains-actions { inline-size: 10.5rem; text-align: end; }
 
   table.data-table--domains .domain { inline-size: 44%; font-weight: 500; }
   table.data-table--domains .homepage { color: var(--text-secondary); }
-  table.data-table--domains .actions { inline-size: 5rem; text-align: end; }
+  table.data-table--domains .actions { inline-size: 6.5rem; text-align: end; }
 
   table.data-table td.users-id,
   table.data-table td.domains-id {
@@ -4209,6 +4224,13 @@
   #apikey .apikey-copy-btn:hover {
     border-color: var(--color-primary);
     background: var(--surface-muted);
+  }
+
+  .apikey-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.65rem;
   }
 
   form#generate-apikey .spinner { display: none; }

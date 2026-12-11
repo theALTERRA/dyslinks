@@ -221,6 +221,15 @@ router.get(
 );
 
 router.get(
+  "/edit-domain-admin",
+  locals.noLayout,
+  locals.viewTemplate("partials/admin/dialog/message"),
+  auth.jwt,
+  auth.admin,
+  renders.editDomainAdmin
+);
+
+router.get(
   "/link/edit/:id",
   locals.noLayout,
   auth.jwt,
@@ -244,12 +253,29 @@ router.get(
 );
 
 router.get(
+  "/edit-domain",
+  locals.noLayout,
+  locals.viewTemplate("partials/settings/domain/edit"),
+  auth.jwt,
+  auth.customDomainAccess,
+  renders.editDomain
+);
+
+router.get(
   "/confirm-domain-delete",
   locals.noLayout,
   locals.viewTemplate("partials/settings/domain/delete"),
   auth.jwt,
   auth.customDomainAccess,
   renders.confirmDomainDelete
+);
+
+router.get(
+  "/confirm-apikey-delete",
+  locals.noLayout,
+  locals.viewTemplate("partials/settings/apikey_delete"),
+  auth.jwt,
+  renders.confirmApiKeyDelete
 );
 
 router.get(

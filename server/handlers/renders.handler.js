@@ -336,6 +336,53 @@ async function addDomainForm(req, res) {
   res.render("partials/settings/domain/add_form");
 }
 
+async function editDomain(req, res) {
+  const uuid = getQueryUUID(req);
+  const domain = uuid
+    ? await query.domain.find({
+        uuid,
+        user_id: req.user.id
+      })
+    : null;
+  if (!domain) {
+    return res.render("partials/settings/domain/edit", {
+      error: "Could not find the domain."
+    });
+  }
+  if (domain.banned && !req.user.admin) {
+    return res.render("partials/settings/domain/edit", {
+      error: "Banned domains cannot be edited."
+    });
+  }
+  res.render("partials/settings/domain/edit", {
+    id: domain.uuid,
+    address: domain.address,
+    homepage_input: domain.homepage || "",
+  });
+}
+
+async function editDomainAdmin(req, res) {
+  const id = getQueryNumericId(req);
+  const domain = id !== null ? await query.domain.find({ id }) : null;
+  if (!domain) {
+    return res.render("partials/admin/dialog/message", {
+      layout: false,
+      message: "Could not find the domain."
+    });
+  }
+  res.render("partials/admin/dialog/edit_domain", {
+    id: domain.id,
+    address: domain.address,
+    homepage_input: domain.homepage || "",
+  });
+}
+
+async function confirmApiKeyDelete(req, res) {
+  res.render("partials/settings/apikey_delete", {
+    user: utils.sanitize.user_view(req.user),
+  });
+}
+
 async function confirmDomainDelete(req, res) {
   const uuid = getQueryUUID(req);
   const domain = uuid
@@ -444,6 +491,7 @@ module.exports = {
   addDomainForm,
   admin,
   banned,
+  confirmApiKeyDelete,
   confirmDomainBan,
   confirmDomainDelete,
   confirmDomainDeleteAdmin,
@@ -454,6 +502,8 @@ module.exports = {
   confirmUserDelete,
   createAdmin,
   createUser,
+  editDomain,
+  editDomainAdmin,
   getReportEmail,
   getSupportEmail,
   homepage,

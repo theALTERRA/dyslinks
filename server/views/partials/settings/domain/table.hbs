@@ -23,20 +23,38 @@
             {{homepage}}
           </td>
           <td class="actions" data-label="Actions">
-            <button
-              type="button"
-              class="action delete"
-              aria-label="Delete {{address}}"
-              data-tooltip="Delete"
-              data-action="open-dialog" data-dialog="domain-dialog"
-              hx-get="/confirm-domain-delete"
-              hx-target="#domain-dialog .content-wrapper"
-              hx-indicator="#domain-dialog"
-              hx-sync="#domain-dialog:replace"
-              hx-vals='{"id":"{{id}}"}'
-            >
-              {{> icons/trash}}
-            </button>
+            <div class="actions-group">
+              {{#unless banned}}
+                <button
+                  type="button"
+                  class="action edit"
+                  aria-label="Edit homepage for {{address}}"
+                  data-tooltip="Edit homepage"
+                  data-action="open-dialog" data-dialog="domain-dialog"
+                  hx-get="/edit-domain"
+                  hx-target="#domain-dialog .content-wrapper"
+                  hx-indicator="#domain-dialog"
+                  hx-sync="#domain-dialog:replace"
+                  hx-vals='{"id":"{{id}}"}'
+                >
+                  {{> icons/pencil}}
+                </button>
+              {{/unless}}
+              <button
+                type="button"
+                class="action delete"
+                aria-label="Delete {{address}}"
+                data-tooltip="Delete"
+                data-action="open-dialog" data-dialog="domain-dialog"
+                hx-get="/confirm-domain-delete"
+                hx-target="#domain-dialog .content-wrapper"
+                hx-indicator="#domain-dialog"
+                hx-sync="#domain-dialog:replace"
+                hx-vals='{"id":"{{id}}"}'
+              >
+                {{> icons/trash}}
+              </button>
+            </div>
           </td>
         </tr>
       {{/each}}

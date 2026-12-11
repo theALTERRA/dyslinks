@@ -14,7 +14,7 @@ async function add(req, res) {
   try {
     domain = await query.domain.create({
       address,
-      homepage,
+      homepage: homepage || null,
       user_id: req.user.id
     });
   } catch (err) {
@@ -52,7 +52,7 @@ async function addAdmin(req, res) {
   try {
     domain = await query.domain.create({
       address,
-      homepage,
+      homepage: homepage || null,
       banned,
       shared: !banned && !!shared,
       ...(banned && { banned_by_id: req.user.id })
@@ -76,6 +76,83 @@ async function addAdmin(req, res) {
   
   return res.status(200).send({ message: "The domain has been added successfully." });
 };
+
+async function edit(req, res) {
+  const domain =
+    req.targetDomain ||
+    (await query.domain.find({
+      uuid: req.params.id,
+      user_id: req.user.id
+    }));
+
+  if (!domain) {
+    throw new CustomError("Could not find the domain.", 404);
+  }
+
+  if (domain.banned && !req.user.admin) {
+    throw new CustomError("Banned domains cannot be edited.", 403);
+  }
+
+  const homepage = req.body.homepage ? req.body.homepage : null;
+
+  const [updatedDomain] = await query.domain.update(
+    { id: domain.id },
+    { homepage }
+  );
+
+  if (!updatedDomain) {
+    throw new CustomError("Could not update the domain.", 500);
+  }
+
+  if (req.isHTML) {
+    const [ownDomains, availableDomains] = await Promise.all([
+      query.domain.get({ user_id: req.user.id }),
+      query.domain.getForUser(req.user.id)
+    ]);
+    res.setHeader("HX-Reswap", "outerHTML");
+    res.render("partials/settings/domain/edit_success", {
+      domains: ownDomains.map(sanitize.domain),
+      user_default_domain: locals.resolveUserDefaultDomain(req.user, availableDomains),
+      address: updatedDomain.address,
+      homepage_url: updatedDomain.homepage || null,
+    });
+    return;
+  }
+
+  return res.status(200).send(sanitize.domain(updatedDomain));
+}
+
+async function editAdmin(req, res) {
+  const id = parseInt(req.params.id, 10);
+  const domain = req.targetDomain || (await query.domain.find({ id }));
+
+  if (!domain) {
+    throw new CustomError("Could not find the domain.", 404);
+  }
+
+  const homepage = req.body.homepage ? req.body.homepage : null;
+
+  const [updatedDomain] = await query.domain.update(
+    { id: domain.id },
+    { homepage }
+  );
+
+  if (!updatedDomain) {
+    throw new CustomError("Could not update the domain.", 500);
+  }
+
+  if (req.isHTML) {
+    res.setHeader("HX-Reswap", "outerHTML");
+    res.setHeader("HX-Trigger", "reloadMainTable");
+    res.render("partials/admin/dialog/edit_domain_success", {
+      address: updatedDomain.address,
+      homepage_url: updatedDomain.homepage || null,
+    });
+    return;
+  }
+
+  return res.status(200).send(sanitize.domain(updatedDomain));
+}
 
 async function remove(req, res) {
   const domain = await query.domain.find({
@@ -402,6 +479,8 @@ module.exports = {
   add,
   addAdmin,
   ban,
+  edit,
+  editAdmin,
   getAdmin,
   remove,
   removeAdmin,

@@ -269,16 +269,26 @@ function domainAddressField({ checkPrivate = false, defaultMessage, duplicateMes
     .withMessage(duplicateMessage);
 }
 
-function domainHomepageField() {
-  return body("homepage")
-    .optional({ values: "falsy" })
-    .isString()
+function domainHomepageField({ requiredPresence = false } = {}) {
+  let chain = body("homepage", "Homepage is not valid.");
+  if (requiredPresence) {
+    chain = chain
+      .custom((value, { req }) => Object.hasOwn(req.body || {}, "homepage") && value !== undefined)
+      .withMessage("Homepage is required.")
+      .bail();
+  }
+  return chain
+    .custom(value => value === undefined || value === null || typeof value === "string")
+    .withMessage("Homepage is not valid.")
     .bail()
-    .trim()
-    .isLength({ min: 1, max: 2040 })
+    .customSanitizer(value => (typeof value === "string" ? value.trim() : value))
+    .if(value => typeof value === "string" && value.length > 0)
+    .isLength({ max: 2040 })
+    .withMessage("Maximum URL length is 2040.")
     .bail()
     .customSanitizer(utils.addProtocol)
     .isLength({ max: 2040 })
+    .withMessage("Maximum URL length is 2040.")
     .bail()
     .custom(value => utils.isSafeUrl(value, { allowCustomProtocols: false }))
     .withMessage("Homepage is not valid.");
@@ -400,6 +410,16 @@ const addDomainAdmin = [
 ];
 
 const toggleShareDomain = [intIdParam()];
+
+const editDomain = [
+  uuidParam(),
+  domainHomepageField({ requiredPresence: true }),
+];
+
+const editDomainAdmin = [
+  intIdParam(),
+  domainHomepageField({ requiredPresence: true }),
+];
 
 const removeDomain = [uuidParam()];
 
@@ -734,6 +754,8 @@ module.exports = {
   deleteLink,
   deleteUser,
   deleteUserByAdmin,
+  editDomain,
+  editDomainAdmin,
   editLink,
   getStats,
   login, 

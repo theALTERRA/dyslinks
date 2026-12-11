@@ -85,6 +85,18 @@ router.post(
   auth.generateApiKey
 );
 
+router.delete(
+  "/apikey",
+  locals.viewTemplate("partials/settings/apikey_delete"),
+  auth.jwt,
+  (req, res, next) => {
+    res.locals.user = utils.sanitize.user_view(req.user);
+    next();
+  },
+  helpers.rateLimit({ window: 60, limit: 10 }),
+  auth.revokeApiKey
+);
+
 router.post(
   "/reset-password",
   locals.viewTemplate("partials/reset_password/request_form"),

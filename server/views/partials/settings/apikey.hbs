@@ -1,4 +1,4 @@
-<section id="apikey-wrapper">
+<section id="apikey-wrapper" {{#if swap_oob}}hx-swap-oob="true"{{/if}}>
   <h2>API</h2>
   <p>
     In addition to this website, you can use the API to create, delete and
@@ -41,7 +41,7 @@
     </div>
   {{else if user.apikey}}
     <div id="apikey">
-      <p>An API key is active. Regenerating will immediately revoke the previous key.</p>
+      <p>An API key is active. Regenerating or revoking will immediately invalidate the current key.</p>
       {{#if error}}
         <p class="error" role="alert">{{error}}</p>
       {{/if}}
@@ -51,16 +51,33 @@
       <p class="error" role="alert">{{error}}</p>
     </div>
   {{/if}}
-  <form
-    hx-post="/api/auth/apikey"
-    id="generate-apikey"
-    hx-target="#apikey-wrapper"
-    hx-swap="outerHTML"
-  >
-    <button type="submit" class="secondary">
-      <span>{{> icons/zap}}</span>
-      <span>{{> icons/spinner}}</span>
-      {{#if user.apikey}}Reg{{else}}G{{/if}}enerate key
-    </button>
-  </form>
+  <div class="apikey-actions">
+    <form
+      hx-post="/api/auth/apikey"
+      id="generate-apikey"
+      hx-target="#apikey-wrapper"
+      hx-swap="outerHTML"
+    >
+      <button type="submit" class="secondary">
+        <span>{{> icons/zap}}</span>
+        <span>{{> icons/spinner}}</span>
+        {{#if user.apikey}}Reg{{else}}G{{/if}}enerate key
+      </button>
+    </form>
+    {{#if user.apikey}}
+      <button
+        type="button"
+        class="danger"
+        data-action="open-dialog"
+        data-dialog="apikey-dialog"
+        hx-get="/confirm-apikey-delete"
+        hx-target="#apikey-dialog .content-wrapper"
+        hx-indicator="#apikey-dialog"
+        hx-sync="#apikey-dialog:replace"
+      >
+        <span>{{> icons/trash}}</span>
+        Revoke key
+      </button>
+    {{/if}}
+  </div>
 </section>

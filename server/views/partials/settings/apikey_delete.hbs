@@ -1,0 +1,41 @@
+<div class="content">
+  {{#if user.apikey}}
+    <h1 id="dialog-title">Revoke API key?</h1>
+    <p>
+      Are you sure you want to revoke your API key? Any applications or scripts using it will immediately stop working.
+    </p>
+    <div class="buttons">
+      <button type="button" data-action="close-dialog" autofocus>Cancel</button>
+      <button
+        type="button"
+        class="danger confirm"
+        hx-delete="/api/auth/apikey"
+        hx-target="closest .content"
+        hx-swap="none"
+        hx-indicator="closest .content"
+        hx-select-oob="#dialog-error"
+      >
+        <span>{{> icons/trash}}</span>
+        Revoke key
+      </button>
+      {{> icons/spinner}}
+    </div>
+    <div id="dialog-error" role="alert">
+      {{#if error}}
+        <p class="error">{{error}}</p>
+      {{/if}}
+    </div>
+  {{else}}
+    <h1 id="dialog-title">No active API key</h1>
+    <div id="dialog-error" role="alert">
+      {{#if error}}
+        <p class="error">{{error}}</p>
+      {{else}}
+        <p>You don't currently have an active API key to revoke.</p>
+      {{/if}}
+    </div>
+    <div class="buttons">
+      <button type="button" data-action="close-dialog" autofocus>Close</button>
+    </div>
+  {{/if}}
+</div>

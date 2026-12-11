@@ -174,6 +174,42 @@ function editLink(req, res, next) {
   next();
 }
 
+async function editDomain(req, res, next) {
+  if (!req.isHTML) return next();
+  res.locals.id = req.params.id;
+  res.locals.homepage_input = typeof req.body?.homepage === "string" ? req.body.homepage : "";
+  if (utils.UUID_REGEX.test(req.params.id)) {
+    const domain = await query.domain.find({
+      uuid: req.params.id,
+      user_id: req.user.id,
+    });
+    if (domain) {
+      req.targetDomain = domain;
+      if (!domain.banned || req.user.admin) {
+        res.locals.address = domain.address;
+      }
+    }
+  }
+  next();
+}
+
+async function editDomainAdmin(req, res, next) {
+  if (!req.isHTML) return next();
+  res.locals.id = req.params.id;
+  res.locals.homepage_input = typeof req.body?.homepage === "string" ? req.body.homepage : "";
+  if (/^\d+$/.test(String(req.params.id || ""))) {
+    const parsedId = parseInt(req.params.id, 10);
+    if (parsedId >= 1 && parsedId <= 2147483647) {
+      const domain = await query.domain.find({ id: parsedId });
+      if (domain) {
+        req.targetDomain = domain;
+        res.locals.address = domain.address;
+      }
+    }
+  }
+  next();
+}
+
 function protected(req, res, next) {
   res.locals.id = req.params.id;
   next();
@@ -201,6 +237,8 @@ module.exports = {
   adminTable,
   config,
   createLink,
+  editDomain,
+  editDomainAdmin,
   editLink,
   initAppLocals,
   isHTML,

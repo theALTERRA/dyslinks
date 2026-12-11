@@ -1,0 +1,66 @@
+<div class="content admin-create">
+  {{#if address}}
+    <h1 id="dialog-title">Edit homepage</h1>
+    <p>
+      Update the homepage redirect for <b>{{address}}</b>.
+    </p>
+    <form
+      id="edit-domain-admin-form"
+      hx-patch="/api/domains/admin/{id}"
+      hx-ext="path-params"
+      hx-vals='{"id":"{{id}}"}'
+      hx-target="closest .content"
+      hx-swap="outerHTML"
+      hx-indicator="closest .content"
+      novalidate
+    >
+      <div class="field {{#if errors.homepage}}error{{/if}}">
+        <label for="edit-domain-admin-homepage">Homepage (optional)</label>
+        <input
+          id="edit-domain-admin-homepage"
+          name="homepage"
+          type="url"
+          inputmode="url"
+          placeholder="https://example.com"
+          value="{{homepage_input}}"
+          autofocus
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+          enterkeyhint="done"
+          aria-describedby="edit-domain-admin-homepage-hint{{#if errors.homepage}} edit-domain-admin-homepage-error{{/if}}"
+          {{#if errors.homepage}}aria-invalid="true"{{/if}}
+        />
+        {{#if errors.homepage}}
+          <p id="edit-domain-admin-homepage-error" class="error" role="alert">{{errors.homepage}}</p>
+        {{/if}}
+        <p id="edit-domain-admin-homepage-hint" class="field-hint">
+          Leave empty to redirect <b>{{address}}</b> to <b>{{default_domain}}</b>.
+        </p>
+      </div>
+      <div class="buttons">
+        <button type="button" data-action="close-dialog">Cancel</button>
+        <button type="submit" class="primary">
+          <span>{{> icons/check}}</span>
+          Save
+        </button>
+        {{> icons/spinner}}
+      </div>
+    </form>
+    <div id="dialog-error" role="alert">
+      {{#unless errors}}
+        {{#if error}}
+          <p class="error">{{error}}</p>
+        {{/if}}
+      {{/unless}}
+    </div>
+  {{else}}
+    <h1 id="dialog-title">Error</h1>
+    <div id="dialog-error" role="alert">
+      <p class="error">{{#if error}}{{error}}{{else}}Could not find the domain.{{/if}}</p>
+    </div>
+    <div class="buttons">
+      <button type="button" data-action="close-dialog" autofocus>Close</button>
+    </div>
+  {{/if}}
+</div>
