@@ -3506,7 +3506,7 @@
   table.data-table .select-col { inline-size: 3rem; text-align: center; padding-inline: 0.75rem; overflow: visible; text-overflow: clip; }
   table.data-table .original-url { inline-size: auto; }
   table.data-table .short-link { inline-size: 21%; }
-  table.data-table .views { inline-size: 6.75rem; font-variant-numeric: tabular-nums; }
+  table.data-table .views { inline-size: var(--views-col-size, 6.75rem); font-variant-numeric: tabular-nums; }
   table.data-table .created-at { inline-size: 14%; }
   table.data-table .actions { inline-size: 14rem; text-align: end; overflow: visible; }
 
@@ -3564,6 +3564,7 @@
     display: inline-flex;
     align-items: center;
     gap: 0.375rem;
+    max-inline-size: 100%;
     padding: 0.175rem 0.5rem;
     border-radius: var(--radius-sm);
     background: var(--surface-muted);
@@ -3572,6 +3573,13 @@
     font-size: 0.75rem;
     font-variant-numeric: tabular-nums;
     color: var(--text-secondary);
+  }
+
+  .views-badge > span {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .views-badge svg {
@@ -3865,6 +3873,12 @@
   table.data-table tr.edit form.htmx-request button .reload { display: none; }
   table.data-table tr.edit form button .loader { display: none; }
   table.data-table tr.edit form.htmx-request button .loader { display: inline-flex; }
+
+  /* Medium desktop containers: trim secondary column shares so dynamic views column has room */
+  @container data-table-region (width >= 46rem) and (width < 58rem) {
+    table.data-table .short-link { inline-size: 19%; }
+    table.data-table .created-at { inline-size: 13%; }
+  }
 
   /* Responsive Container Query: stack table rows into cards when container < 46rem */
   @container data-table-region (width < 46rem) {

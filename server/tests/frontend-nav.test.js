@@ -411,6 +411,7 @@ function loadMainScript(options = {}) {
       (listeners.window[type] ||= []).push(fn);
     },
     location: { search: options.search || "", replace() {} },
+    ...(options.getComputedStyle ? { getComputedStyle: options.getComputedStyle } : {}),
   };
 
   function FakeHTMLElement() {}
@@ -422,6 +423,8 @@ function loadMainScript(options = {}) {
     document: doc,
     window: win,
     ...(options.supportsPopover ? { HTMLElement: FakeHTMLElement } : {}),
+    ...(options.ResizeObserver ? { ResizeObserver: options.ResizeObserver } : {}),
+    ...(options.requestAnimationFrame ? { requestAnimationFrame: options.requestAnimationFrame } : {}),
     navigator: {
       clipboard: {
         async writeText(text) {
@@ -1386,4 +1389,131 @@ test("password protection switch toggles password input, datetime-local converts
   assert.equal(maxClicksInput.value, "");
   assert.equal(expireInput.value, "");
   assert.equal(slugStatus.hidden, true);
+});
+
+test("views column dynamically adjusts width for high click limits, clamps on narrow containers, and resets when unneeded", () => {
+  const css = fs.readFileSync(path.resolve(__dirname, "../../static/css/styles.css"), "utf8");
+  assert.match(css, /table\.data-table\s+\.views\s*\{[^}]*inline-size:\s*var\(--views-col-size,\s*6\.75rem\)/);
+  assert.match(css, /\.views-badge\s*\{[^}]*max-inline-size:\s*100%/s);
+  assert.match(css, /\.views-badge\s*>\s*span\s*\{[^}]*min-inline-size:\s*0;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;/s);
+
+  const trHbs = fs.readFileSync(path.resolve(__dirname, "../../server/views/partials/links/tr.hbs"), "utf8");
+  const adminTrHbs = fs.readFileSync(path.resolve(__dirname, "../../server/views/partials/admin/links/tr.hbs"), "utf8");
+  assert.match(trHbs, /<span class="views-badge" title="\{\{visit_count\}\}\{\{#if max_clicks_formatted\}\} \/ \{\{max_clicks_formatted\}\}\{\{\/if\}\}">/);
+  assert.match(adminTrHbs, /<span class="views-badge" title="\{\{visit_count\}\}\{\{#if max_clicks_formatted\}\} \/ \{\{max_clicks_formatted\}\}\{\{\/if\}\}">/);
+
+  const styleVars = new Map();
+  let tableWidth = 1040;
+  let theadDisplay = "table-header-group";
+  let badgeWidth = 84;
+  let labelClientWidth = 48;
+  let labelScrollWidth = 72; // e.g. "7 / 10,000" initially clipped by 24px
+  let headerWidths = { select: 48, url: 296, short: 218, views: 108, created: 146, actions: 224 };
+
+  const makeHeader = (cls, key) => {
+    const th = createElement({ tagName: "th", classes: [cls] });
+    th.getBoundingClientRect = () => ({ width: headerWidths[key] });
+    return th;
+  };
+  const headers = [
+    makeHeader("select-col", "select"),
+    makeHeader("original-url", "url"),
+    makeHeader("short-link", "short"),
+    makeHeader("views", "views"),
+    makeHeader("created-at", "created"),
+    makeHeader("actions", "actions"),
+  ];
+  const tableThead = createElement({ tagName: "thead" });
+  tableThead.querySelectorAll = (sel) => (sel === "th" ? headers : []);
+
+  const labelSpan = createElement({ tagName: "span", textContent: "7 / 10,000" });
+  Object.defineProperty(labelSpan, "clientWidth", { get: () => labelClientWidth });
+  Object.defineProperty(labelSpan, "scrollWidth", { get: () => labelScrollWidth });
+
+  const badge = createElement({ tagName: "span", classes: ["views-badge"] });
+  badge.getBoundingClientRect = () => ({ width: badgeWidth });
+  badge.querySelector = (sel) => (sel === "span" ? labelSpan : null);
+
+  const tdViews = createElement({ tagName: "td", classes: ["views"] });
+  tdViews.querySelector = (sel) => (sel === ".views-badge" ? badge : null);
+
+  const tr = createElement({ tagName: "tr" });
+  const scrollWrap = createElement({ tagName: "div", classes: ["table-scroll"] });
+
+  const table = createElement({ tagName: "table", classes: ["data-table", "data-table--links"] });
+  table.style = {
+    setProperty(name, val) { styleVars.set(name, String(val)); },
+    getPropertyValue(name) { return styleVars.get(name) || ""; },
+    removeProperty(name) { styleVars.delete(name); },
+  };
+  table.getBoundingClientRect = () => ({ width: tableWidth });
+  table.matches = (sel) => sel === "table.data-table--links, table.data-table--admin-links";
+  table.closest = (sel) => (sel === ".table-scroll" ? scrollWrap : null);
+  table.querySelector = (sel) => (sel === "thead" ? tableThead : null);
+  table.querySelectorAll = (sel) => (sel === "tbody td.views" ? [tdViews] : []);
+
+  tr.closest = (sel) => (sel === "table.data-table--links, table.data-table--admin-links" ? table : null);
+
+  let resizeCallback = null;
+  const observed = [];
+  class FakeResizeObserver {
+    constructor(cb) { resizeCallback = cb; }
+    observe(el) { observed.push(el); }
+  }
+
+  const env = loadMainScript({
+    extraQueryAll: {
+      "table.data-table--links, table.data-table--admin-links": [table],
+    },
+    getComputedStyle(el) {
+      if (el === tableThead) return { display: theadDisplay };
+      if (el === tdViews) return { paddingLeft: "12px", paddingRight: "12px" };
+      return { fontSize: "16px" };
+    },
+    ResizeObserver: FakeResizeObserver,
+    requestAnimationFrame(fn) {
+      fn();
+      return 1;
+    },
+  });
+
+  // Initial sync expands column to fit badge (84 + (72 - 48) = 108) + 24px padding + 4px buffer = 136px
+  assert.equal(styleVars.get("--views-col-size"), "136px");
+  assert.deepEqual(observed, [scrollWrap]);
+
+  // OOB row update with huge click limit (e.g. "7 / 2,147,483,647") expands further
+  badgeWidth = 108;
+  labelClientWidth = 72;
+  labelScrollWidth = 132; // +60px overflow -> 168 + 24 + 4 = 196px
+  for (const fn of env.listeners.body["htmx:oobAfterSwap"] || []) {
+    fn({ target: tr });
+  }
+  assert.equal(styleVars.get("--views-col-size"), "196px");
+
+  // Narrower desktop container clamps --views-col-size so Original URL keeps readable minimum space
+  tableWidth = 760;
+  headerWidths = { select: 48, url: 120, short: 144, views: 196, created: 99, actions: 224 };
+  // Available = 760 - (48 + 144 + 99 + 224) - max(104, 760*0.14=106.4) = 245 - 106.4 = 138px
+  badgeWidth = 168;
+  labelClientWidth = 132;
+  labelScrollWidth = 132;
+  resizeCallback();
+  assert.equal(styleVars.get("--views-col-size"), "138px");
+
+  // Mobile stacked layout (thead display: none) removes --views-col-size override
+  theadDisplay = "none";
+  resizeCallback();
+  assert.equal(styleVars.has("--views-col-size"), false);
+
+  // Back to desktop with small views ("7") removes --views-col-size so default 6.75rem applies
+  theadDisplay = "table-header-group";
+  tableWidth = 1040;
+  headerWidths = { select: 48, url: 296, short: 218, views: 108, created: 146, actions: 224 };
+  badgeWidth = 44;
+  labelClientWidth = 8;
+  labelScrollWidth = 8;
+  for (const fn of env.listeners.body["htmx:afterSwap"] || []) {
+    fn({ target: table });
+  }
+  assert.equal(styleVars.has("--views-col-size"), false);
 });

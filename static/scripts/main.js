@@ -1598,11 +1598,182 @@ function syncDialogContent(root, skipAutofocus) {
   }
 }
 
+const VIEWS_COL_TABLE_SELECTOR = "table.data-table--links, table.data-table--admin-links";
+const observedViewsContainers = typeof WeakSet === "function" ? new WeakSet() : null;
+let viewsResizeObserver = null;
+let viewsResizePending = false;
+
+function getElementStyle(el) {
+  if (!el || typeof window === "undefined" || typeof window.getComputedStyle !== "function") {
+    return null;
+  }
+  try {
+    return window.getComputedStyle(el);
+  } catch {
+    return null;
+  }
+}
+
+function getElementInlineWidth(el) {
+  if (!el) return 0;
+  if (typeof el.getBoundingClientRect === "function") {
+    const rect = el.getBoundingClientRect();
+    if (rect && Number.isFinite(rect.width) && rect.width > 0) return rect.width;
+  }
+  return Number(el.offsetWidth) || 0;
+}
+
+function observeViewsTableContainer(table) {
+  if (!table || typeof ResizeObserver !== "function") return;
+  const container = table.closest ? table.closest(".table-scroll") : null;
+  const target = container || table;
+  if (observedViewsContainers && observedViewsContainers.has(target)) return;
+  if (!viewsResizeObserver) {
+    viewsResizeObserver = new ResizeObserver(function () {
+      if (viewsResizePending) return;
+      viewsResizePending = true;
+      const schedule = typeof requestAnimationFrame === "function"
+        ? requestAnimationFrame
+        : function (fn) { return setTimeout(fn, 0); };
+      schedule(function () {
+        viewsResizePending = false;
+        syncViewsColumnWidths(document);
+      });
+    });
+  }
+  try {
+    viewsResizeObserver.observe(target);
+    if (observedViewsContainers) observedViewsContainers.add(target);
+  } catch {}
+}
+
+function syncViewsColumnWidth(table) {
+  if (!table || !table.style || typeof table.style.setProperty !== "function") return;
+  observeViewsTableContainer(table);
+
+  const thead = table.querySelector ? table.querySelector("thead") : null;
+  const theadStyle = getElementStyle(thead);
+  if (theadStyle && theadStyle.display === "none") {
+    if (typeof table.style.removeProperty === "function") {
+      table.style.removeProperty("--views-col-size");
+    }
+    return;
+  }
+
+  const tableWidth = getElementInlineWidth(table) || Number(table.clientWidth) || 0;
+  if (tableWidth <= 0) return;
+
+  const rootStyle = getElementStyle(document.documentElement);
+  const rootFontSize = (rootStyle && parseFloat(rootStyle.fontSize)) || 16;
+  const minColWidth = Math.ceil(6.75 * rootFontSize);
+
+  const cells = table.querySelectorAll ? Array.from(table.querySelectorAll("tbody td.views")) : [];
+  if (!cells.length) {
+    if (typeof table.style.removeProperty === "function") {
+      table.style.removeProperty("--views-col-size");
+    }
+    return;
+  }
+
+  let maxRequired = minColWidth;
+  for (let i = 0; i < cells.length; i += 1) {
+    const td = cells[i];
+    const tdStyle = getElementStyle(td);
+    const padX = tdStyle
+      ? (parseFloat(tdStyle.paddingLeft) || 0) + (parseFloat(tdStyle.paddingRight) || 0)
+      : (1.5 * rootFontSize);
+
+    let contentWidth = 0;
+    const badge = td.querySelector ? td.querySelector(".views-badge") : null;
+    if (badge) {
+      const badgeWidth = getElementInlineWidth(badge);
+      const label = badge.querySelector ? badge.querySelector("span") : null;
+      const hiddenOverflow = label
+        ? Math.max(0, (Number(label.scrollWidth) || 0) - (Number(label.clientWidth) || 0))
+        : 0;
+      contentWidth = Math.max(contentWidth, badgeWidth + hiddenOverflow);
+    }
+
+    const desc = td.querySelector ? td.querySelector(".description") : null;
+    if (desc) {
+      const descWidth = Math.max(getElementInlineWidth(desc), Number(desc.scrollWidth) || 0);
+      contentWidth = Math.max(contentWidth, descWidth);
+    }
+
+    if (contentWidth > 0) {
+      // +4px safety buffer absorbs subpixel font rounding across display DPR scales
+      const required = Math.ceil(contentWidth + padX + 4);
+      if (required > maxRequired) maxRequired = required;
+    }
+  }
+
+  // Protect the flexible Original URL column from collapsing on narrower containers
+  let otherFixedWidth = 0;
+  const headers = thead && thead.querySelectorAll ? Array.from(thead.querySelectorAll("th")) : [];
+  for (let i = 0; i < headers.length; i += 1) {
+    const th = headers[i];
+    if (th.classList && (th.classList.contains("views") || th.classList.contains("original-url"))) {
+      continue;
+    }
+    otherFixedWidth += getElementInlineWidth(th);
+  }
+
+  const minOriginalUrlWidth = Math.min(10 * rootFontSize, Math.max(6.5 * rootFontSize, tableWidth * 0.14));
+  const maxColWidth = otherFixedWidth > 0
+    ? Math.max(minColWidth, Math.floor(tableWidth - otherFixedWidth - minOriginalUrlWidth))
+    : Math.max(minColWidth, Math.floor(tableWidth * 0.32));
+
+  const targetWidth = Math.max(minColWidth, Math.min(maxRequired, maxColWidth));
+  if (targetWidth <= minColWidth) {
+    if (typeof table.style.removeProperty === "function") {
+      table.style.removeProperty("--views-col-size");
+    }
+    return;
+  }
+
+  const nextValue = targetWidth + "px";
+  const currentValue = typeof table.style.getPropertyValue === "function"
+    ? table.style.getPropertyValue("--views-col-size").trim()
+    : "";
+  if (currentValue !== nextValue) {
+    table.style.setProperty("--views-col-size", nextValue);
+  }
+}
+
+function syncViewsColumnWidths(root) {
+  const scope = root || document;
+  const tables = [];
+  if (scope && typeof scope.matches === "function" && scope.matches(VIEWS_COL_TABLE_SELECTOR)) {
+    tables.push(scope);
+  } else if (scope && typeof scope.closest === "function") {
+    const ancestorTable = scope.closest(VIEWS_COL_TABLE_SELECTOR);
+    if (ancestorTable) tables.push(ancestorTable);
+  }
+  if (!tables.length && scope && typeof scope.querySelectorAll === "function") {
+    const found = scope.querySelectorAll(VIEWS_COL_TABLE_SELECTOR);
+    if (found && found.length) {
+      for (let i = 0; i < found.length; i += 1) {
+        tables.push(found[i]);
+      }
+    }
+  }
+  for (let i = 0; i < tables.length; i += 1) {
+    syncViewsColumnWidth(tables[i]);
+  }
+}
+
 updateLinksNav();
 syncLinkSelectionUI();
 syncPasswordProtection(document, false);
 syncExpireMin();
 scheduleRedirects(document);
+syncViewsColumnWidths(document);
+
+if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === "function") {
+  document.fonts.ready.then(function () {
+    syncViewsColumnWidths(document);
+  });
+}
 
 document.body.addEventListener("htmx:load", function (evt) {
   scheduleRedirects(evt.detail && evt.detail.elt ? evt.detail.elt : document);
@@ -1616,6 +1787,7 @@ document.body.addEventListener("htmx:afterSwap", function (evt) {
   syncExpireMin();
   syncEditRowExpanded(document);
   scheduleRedirects(swapped);
+  syncViewsColumnWidths(swapped);
   if (evt && evt.target) {
     let focusedInvalid = false;
     if (evt.target.querySelector) {
@@ -1632,9 +1804,15 @@ document.body.addEventListener("htmx:afterSwap", function (evt) {
   }
 });
 
+document.body.addEventListener("htmx:oobAfterSwap", function (evt) {
+  const swapped = evt && evt.target ? evt.target : document;
+  syncViewsColumnWidths(swapped);
+});
+
 document.body.addEventListener("htmx:afterSettle", function () {
   updateLinksNav();
   syncLinkSelectionUI();
+  syncViewsColumnWidths(document);
 });
 
 document.body.addEventListener("htmx:beforeRequest", function (evt) {
