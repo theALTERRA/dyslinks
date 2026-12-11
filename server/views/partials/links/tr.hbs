@@ -47,10 +47,17 @@
     </div>
   </td>
   <td class="views" data-label="Views">
-    <span class="views-badge">
-      {{> icons/activity}}
-      <span>{{visit_count}}</span>
-    </span>
+    <div class="cell-stack">
+      <span class="views-badge">
+        {{> icons/activity}}
+        <span>{{visit_count}}</span>
+      </span>
+      {{#if is_click_limit_reached}}
+        <p class="description">Limit reached</p>
+      {{else if max_clicks_formatted}}
+        <p class="description">Max {{max_clicks_formatted}}</p>
+      {{/if}}
+    </div>
   </td>
   <td class="created-at" data-label="Created at">
     <div class="cell-stack">

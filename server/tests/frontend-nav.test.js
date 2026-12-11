@@ -1246,3 +1246,144 @@ test("open-dialog runs in capture phase before HTMX target click so dialog reque
   }
   assert.equal(adminDialog.open, false);
 });
+
+test("password protection switch toggles password input, datetime-local converts to UTC ISO, and slug check updates status", async () => {
+  const pwSwitch = createElement({
+    tagName: "input",
+    id: "password-enabled",
+    type: "checkbox",
+    checked: false,
+    dataset: { action: "toggle-password-protection" },
+  });
+  const pwInput = createElement({
+    tagName: "input",
+    id: "password",
+    type: "password",
+    disabled: true,
+    value: "",
+  });
+  const pwToggle = createElement({
+    tagName: "button",
+    classes: ["password-toggle"],
+    disabled: true,
+    attrs: { "aria-pressed": "false", "aria-label": "Show password" },
+  });
+  createElement({
+    tagName: "div",
+    classes: ["password-input-wrapper"],
+    children: [pwInput, pwToggle],
+  });
+  const expireInput = createElement({
+    tagName: "input",
+    id: "expire_in",
+    type: "datetime-local",
+    value: "2027-01-15T10:30",
+  });
+  const maxClicksInput = createElement({
+    tagName: "input",
+    id: "max_clicks",
+    type: "text",
+    value: "50",
+  });
+  const domainSelect = createElement({
+    tagName: "select",
+    id: "domain",
+    value: "dysto.cc",
+    dataset: { action: "update-domain-label" },
+  });
+  const prefixSpan = createElement({
+    tagName: "span",
+    id: "customurl-label-value",
+    textContent: "dysto.cc/",
+  });
+  const slugInput = createElement({
+    tagName: "input",
+    id: "customurl",
+    type: "text",
+    value: "my-link",
+    dataset: { slugCheck: "true" },
+  });
+  const slugStatusText = createElement({
+    tagName: "span",
+    classes: ["slug-status-text"],
+  });
+  const slugStatus = createElement({
+    tagName: "span",
+    id: "slug-status",
+    classes: ["slug-status"],
+    children: [slugStatusText],
+  });
+  slugStatus.hidden = true;
+  slugStatusText.matches = (sel) => sel === ".slug-status-text";
+
+  const shortenerForm = createElement({ tagName: "form", id: "shortener-form" });
+
+  const env = loadMainScript({
+    extraById: {
+      "password-enabled": pwSwitch,
+      password: pwInput,
+      expire_in: expireInput,
+      max_clicks: maxClicksInput,
+      domain: domainSelect,
+      "customurl-label-value": prefixSpan,
+      customurl: slugInput,
+      "slug-status": slugStatus,
+      "shortener-form": shortenerForm,
+    },
+  });
+
+  // Switch initially off -> password input & toggle disabled; expire_in gets min attribute
+  assert.equal(pwInput.disabled, true);
+  assert.equal(pwToggle.disabled, true);
+  assert.match(expireInput.getAttribute("min") || "", /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+
+  // Toggle switch ON -> enables and focuses password input & enables eye toggle
+  pwSwitch.checked = true;
+  for (const fn of env.listeners.document.change) {
+    fn({ target: pwSwitch, currentTarget: env.doc, preventDefault() {} });
+  }
+  assert.equal(pwInput.disabled, false);
+  assert.equal(pwToggle.disabled, false);
+  assert.equal(pwInput.focused, true);
+
+  // htmx:configRequest on #shortener-form converts local datetime-local expire_in to UTC ISO
+  const reqDetail = {
+    elt: shortenerForm,
+    headers: {},
+    parameters: { expire_in: "2027-01-15T10:30" },
+  };
+  for (const fn of env.listeners.body["htmx:configRequest"] || []) {
+    fn({ target: shortenerForm, detail: reqDetail });
+  }
+  assert.equal(reqDetail.parameters.expire_in, new Date("2027-01-15T10:30").toISOString());
+
+  // Mock fetch for slug availability check triggered by domain change
+  env.context.fetch = async (url) => {
+    assert.match(url, /\/api\/links\/check-slug\?customurl=my-link&domain=short\.example\.com/);
+    return {
+      ok: true,
+      async json() {
+        return { available: true, reason: "available" };
+      },
+    };
+  };
+  domainSelect.value = "short.example.com";
+  for (const fn of env.listeners.document.change) {
+    fn({ target: domainSelect, currentTarget: env.doc, preventDefault() {} });
+  }
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(prefixSpan.textContent, "short.example.com/");
+  assert.equal(slugStatus.hidden, false);
+  assert.equal(slugStatus.dataset.state, "available");
+  assert.equal(slugStatusText.textContent, "Available");
+
+  // resetShortenerForm clears max_clicks, expire_in, slug status, and turns password switch off
+  for (const fn of env.listeners.body.resetShortenerForm || []) {
+    fn({});
+  }
+  assert.equal(pwSwitch.checked, false);
+  assert.equal(pwInput.disabled, true);
+  assert.equal(maxClicksInput.value, "");
+  assert.equal(expireInput.value, "");
+  assert.equal(slugStatus.hidden, true);
+});

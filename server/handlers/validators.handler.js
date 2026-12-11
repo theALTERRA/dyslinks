@@ -131,6 +131,59 @@ function customAddressField(name, { requireUser = false, invalidMessage = "Custo
     .withMessage("You can't use this custom URL.");
 }
 
+const ISO_DATETIME_REGEX = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(?:([zZ])|([+-])(\d{2}):?(\d{2}))?$/;
+
+function parseExpireInValue(value) {
+  if (typeof value !== "string") return null;
+  const isoMatch = value.match(ISO_DATETIME_REGEX);
+  if (isoMatch) {
+    const year = Number(isoMatch[1]);
+    const month = Number(isoMatch[2]);
+    const day = Number(isoMatch[3]);
+    const hour = Number(isoMatch[4]);
+    const minute = Number(isoMatch[5]);
+    const second = isoMatch[6] ? Number(isoMatch[6]) : 0;
+    const millisecond = isoMatch[7] ? Number(isoMatch[7].padEnd(3, "0")) : 0;
+    if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+      return null;
+    }
+    const calendarProbe = new Date(Date.UTC(year, month - 1, day));
+    if (
+      calendarProbe.getUTCFullYear() !== year ||
+      calendarProbe.getUTCMonth() !== month - 1 ||
+      calendarProbe.getUTCDate() !== day
+    ) {
+      return null;
+    }
+    const tzZ = isoMatch[8];
+    const tzSign = isoMatch[9];
+    const tzHour = isoMatch[10] ? Number(isoMatch[10]) : 0;
+    const tzMin = isoMatch[11] ? Number(isoMatch[11]) : 0;
+    if (tzSign && (tzHour > 23 || tzMin > 59)) {
+      return null;
+    }
+    let date;
+    if (tzZ || tzSign) {
+      const offsetMinutes = tzSign ? (tzSign === "+" ? 1 : -1) * (tzHour * 60 + tzMin) : 0;
+      const utcMs = Date.UTC(year, month - 1, day, hour, minute, second, millisecond) - offsetMinutes * 60_000;
+      date = new Date(utcMs);
+    } else {
+      date = new Date(year, month - 1, day, hour, minute, second, millisecond);
+    }
+    if (!Number.isFinite(date.getTime())) return null;
+    return { date, diffMs: date.getTime() - Date.now() };
+  }
+
+  try {
+    const duration = ms(value);
+    if (!Number.isFinite(duration)) return null;
+    const date = addMilliseconds(new Date(), duration);
+    return { date, diffMs: duration };
+  } catch {
+    return null;
+  }
+}
+
 function expireInField() {
   return body("expire_in")
     .optional({ values: "falsy" })
@@ -139,26 +192,48 @@ function expireInField() {
     .trim()
     .custom((value, { req }) => {
       req.rawExpireIn = value;
-      try {
-        const parsed = ms(value);
-        return Number.isFinite(parsed);
-      } catch {
-        return false;
-      }
+      const parsed = parseExpireInValue(value);
+      if (!parsed) return false;
+      req.parsedExpireIn = parsed;
+      return true;
     })
-    .withMessage("Expire format is invalid. Valid examples: 1m, 8h, 42 days.")
+    .withMessage("Expire format is invalid. Valid examples: 1m, 8h, 42 days, or an ISO date.")
     .bail()
-    .customSanitizer(ms)
-    .custom(value => {
-      if (!Number.isFinite(value) || value < ms("1m") || value > ms("100y")) {
+    .custom((_, { req }) => {
+      const parsed = req.parsedExpireIn;
+      if (!parsed || !Number.isFinite(parsed.diffMs) || parsed.diffMs < ms("1m") || parsed.diffMs > ms("100y")) {
         return false;
       }
-      const expireDate = addMilliseconds(new Date(), value);
-      return Number.isFinite(expireDate.getTime()) && expireDate.getUTCFullYear() <= 9999;
+      return Number.isFinite(parsed.date.getTime()) && parsed.date.getUTCFullYear() <= 9999;
     })
     .withMessage("Expire time must be between 1 minute and 100 years.")
     .bail()
-    .customSanitizer(value => utils.dateToUTC(addMilliseconds(new Date(), value)));
+    .customSanitizer((_, { req }) => utils.dateToUTC(req.parsedExpireIn.date));
+}
+
+function maxClicksField({ requireUser = false } = {}) {
+  let chain = body("max_clicks")
+    .customSanitizer((value) => (typeof value === "string" ? value.trim() : value))
+    .if((value) => value !== undefined && value !== null && value !== "");
+  if (requireUser) {
+    chain = chain
+      .custom(checkUser)
+      .withMessage("Only users can use this field.")
+      .bail();
+  }
+  return chain
+    .custom((value) => {
+      if (typeof value === "number") {
+        return Number.isInteger(value) && value >= 1 && value <= 2147483647;
+      }
+      if (typeof value !== "string") return false;
+      if (!/^\d+$/.test(value)) return false;
+      const parsed = Number(value);
+      return Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 2147483647;
+    })
+    .withMessage("Click limit must be a whole number between 1 and 2,147,483,647.")
+    .bail()
+    .customSanitizer((value) => (typeof value === "number" ? value : parseInt(value, 10)));
 }
 
 function domainAddressField({ checkPrivate = false, defaultMessage, duplicateMessage }) {
@@ -255,6 +330,7 @@ const createLink = [
     .isLength({ min: 1, max: 2040 })
     .withMessage("Description length must be between 1 and 2040."),
   expireInField(),
+  maxClicksField({ requireUser: true }),
   body("domain")
     .optional({ values: "falsy" })
     .isString()
@@ -287,6 +363,7 @@ const editLink = [
     .withMessage("Password length must be between 6 and 64."),
   customAddressField("address", { invalidMessage: "Custom URL is not valid" }),
   expireInField(),
+  maxClicksField(),
   body("description")
     .optional({ values: "falsy" })
     .isString()

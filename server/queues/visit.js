@@ -23,6 +23,6 @@ module.exports = function({ data }) {
       user_id: data.link.user_id,
       referrer: (referrer && referrer.replace(/\./gi, "[dot]")) || "Direct"
     },
-    { incrementLink: true }
+    { incrementLink: !data.skipIncrement }
   );
 }

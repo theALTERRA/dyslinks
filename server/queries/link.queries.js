@@ -19,6 +19,7 @@ const selectable = [
   "links.password",
   "links.description",
   "links.expire_in",
+  "links.max_clicks",
   "links.target",
   "links.visit_count",
   "links.user_id",
@@ -280,6 +281,7 @@ async function create(params) {
       address: params.address,
       description: params.description || null,
       expire_in: params.expire_in || null,
+      max_clicks: params.max_clicks || null,
       target: params.target
     },
     "*"
@@ -447,15 +449,37 @@ function incrementVisit(match) {
   return knex("links").where(match).increment("visit_count", 1);
 }
 
+async function claimClick(id) {
+  const updated = await knex("links")
+    .where("id", id)
+    .whereNotNull("max_clicks")
+    .andWhereRaw("visit_count < max_clicks")
+    .increment("visit_count", 1);
+  return updated > 0;
+}
+
+async function isClickLimitReached(id) {
+  const row = await knex("links")
+    .select("visit_count", "max_clicks")
+    .where("id", id)
+    .first();
+  if (!row || row.max_clicks === null || row.max_clicks === undefined) {
+    return false;
+  }
+  return Number(row.visit_count ?? 0) >= Number(row.max_clicks);
+}
+
 module.exports = {
   normalizeMatch,
   batchRemove,
   batchRemoveFiltered,
+  claimClick,
   create,
   find,
   get,
   getAdmin,
   incrementVisit,
+  isClickLimitReached,
   remove,
   total,
   totalAdmin,

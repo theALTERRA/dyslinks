@@ -1263,6 +1263,11 @@ module.exports = {
             format: "date-time",
             nullable: true
           },
+          max_clicks: {
+            type: "integer",
+            minimum: 1,
+            nullable: true
+          },
           link: {
             type: "string"
           },
@@ -1401,6 +1406,11 @@ module.exports = {
             format: "date-time",
             nullable: true
           },
+          max_clicks: {
+            type: "integer",
+            minimum: 1,
+            nullable: true
+          },
           link: {
             type: "string"
           },
@@ -1493,6 +1503,7 @@ module.exports = {
           domain_id: { type: "integer", nullable: true },
           email: { type: "string", nullable: true },
           expire_in: { type: "string", format: "date-time", nullable: true },
+          max_clicks: { type: "integer", minimum: 1, nullable: true },
           is_expired: { type: "boolean" },
           is_http_target: { type: "boolean" },
           password: { type: "boolean" },
@@ -1604,8 +1615,15 @@ module.exports = {
           },
           expire_in: {
             type: "string",
-            description: "Duration string (1 minute to 100 years).",
+            description: "Relative duration string (e.g. `2 hours`) or ISO 8601 datetime (1 minute to 100 years in the future).",
             example: "2 hours"
+          },
+          max_clicks: {
+            type: "integer",
+            minimum: 1,
+            maximum: 2147483647,
+            description: "Optional maximum number of clicks allowed before the link becomes unavailable (authenticated users only).",
+            example: 100
           },
           password: {
             type: "string",
@@ -1647,8 +1665,16 @@ module.exports = {
           expire_in: {
             type: "string",
             nullable: true,
-            description: "Duration string (1 minute to 100 years). Pass `null` or `\"\"` to remove expiration.",
+            description: "Relative duration string or ISO 8601 datetime (1 minute to 100 years in the future). Pass `null` or `\"\"` to remove expiration.",
             example: "2 days"
+          },
+          max_clicks: {
+            type: "integer",
+            minimum: 1,
+            maximum: 2147483647,
+            nullable: true,
+            description: "Maximum number of clicks allowed. Pass `null` or `\"\"` to remove the click limit.",
+            example: 100
           },
           password: {
             nullable: true,

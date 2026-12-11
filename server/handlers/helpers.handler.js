@@ -10,7 +10,7 @@ const env = require("../env");
 
 const { CustomError } = utils;
 
-const ADVANCED_SHORTENER_FIELDS = ["domain", "customurl", "password", "expire_in", "description"];
+const ADVANCED_SHORTENER_FIELDS = ["domain", "customurl", "password", "expire_in", "max_clicks", "description"];
 const memoryRateLimiters = new Map();
 
 function error(error, req, res, _next) {

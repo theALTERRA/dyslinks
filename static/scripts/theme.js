@@ -76,6 +76,11 @@
     syncTheme(nextOverride);
   }
 
+  // Feature-detect native <input type="checkbox" switch> before first paint to avoid FOUC
+  if (typeof HTMLInputElement !== "undefined" && !("switch" in HTMLInputElement.prototype)) {
+    document.documentElement.classList.add("no-native-switch");
+  }
+
   // Apply immediately before first paint to avoid FOUC
   syncTheme(getStoredTheme());
 

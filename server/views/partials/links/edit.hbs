@@ -90,6 +90,21 @@
           />
           {{#if errors.expire_in}}<p id="edit-expire-in-error-{{id}}" class="error" role="alert">{{errors.expire_in}}</p>{{/if}}
         </div>
+        <div class="field {{#if errors.max_clicks}}error{{/if}}">
+          <label for="edit-max_clicks-{{id}}">Click limit:</label>
+          <input
+            id="edit-max_clicks-{{id}}"
+            name="max_clicks"
+            type="text"
+            inputmode="numeric"
+            pattern="[0-9]*"
+            placeholder="Unlimited"
+            value="{{max_clicks}}"
+            hx-preserve="true"
+            {{#if errors.max_clicks}}aria-invalid="true" aria-describedby="edit-max-clicks-error-{{id}}"{{/if}}
+          />
+          {{#if errors.max_clicks}}<p id="edit-max-clicks-error-{{id}}" class="error" role="alert">{{errors.max_clicks}}</p>{{/if}}
+        </div>
       </div>
       <div class="edit-actions">
         <button

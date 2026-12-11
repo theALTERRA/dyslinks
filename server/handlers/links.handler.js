@@ -110,7 +110,7 @@ async function getAdmin(req, res) {
 };
 
 async function create(req, res) {
-  const { reuse, password, customurl, description, target, expire_in } = req.body;
+  const { reuse, password, customurl, description, target, expire_in, max_clicks } = req.body;
   let fetched_domain = req.validatedDomain || null;
 
   if (!fetched_domain && !req.domainExplicit && req.user?.default_domain_id) {
@@ -144,7 +144,9 @@ async function create(req, res) {
   
   // if "reuse" is true, try to return
   // the existent URL without creating one (unless banned or expired)
-  const isExistingExpired = existingLink?.expire_in && utils.parseDatetime(existingLink.expire_in) < new Date();
+  const isExistingExpired =
+    (existingLink?.expire_in && utils.parseDatetime(existingLink.expire_in) < new Date()) ||
+    (existingLink?.max_clicks != null && Number(existingLink.visit_count ?? 0) >= Number(existingLink.max_clicks));
   if (existingLink && !existingLink.banned && !isExistingExpired) {
     if (req.isHTML) {
       res.setHeader("HX-Trigger", "reloadMainTable");
@@ -177,6 +179,7 @@ async function create(req, res) {
         description,
         target,
         expire_in,
+        max_clicks,
         user_id: req.user && req.user.id
       });
       break;
@@ -233,6 +236,7 @@ async function editLink(req, res, { template, sanitizeHtml }) {
     [req.body.target, "target"],
     [req.body.description, "description"],
     [req.body.expire_in, "expire_in"],
+    [req.body.max_clicks, "max_clicks"],
     [req.body.password, "password"]
   ].forEach(([value, name]) => {
     if (value === undefined) {
@@ -245,6 +249,9 @@ async function editLink(req, res, { template, sanitizeHtml }) {
         isChanged = true;
       } else if (name === "description" && link.description) {
         req.body.description = null;
+        isChanged = true;
+      } else if (name === "max_clicks" && link.max_clicks != null) {
+        req.body.max_clicks = null;
         isChanged = true;
       } else if (
         name === "expire_in" &&
@@ -291,7 +298,7 @@ async function editLink(req, res, { template, sanitizeHtml }) {
     throw new CustomError("Should at least update one field.", 400);
   }
 
-  const { address, target, description, expire_in, password } = req.body;
+  const { address, target, description, expire_in, max_clicks, password } = req.body;
 
   const targetDomain = target && utils.normalizeHostname(URL.parse(target)?.hostname);
   const domain_id = link.domain_id || null;
@@ -325,6 +332,7 @@ async function editLink(req, res, { template, sanitizeHtml }) {
         ...((description || description === null) && { description }),
         ...(target && { target }),
         ...((expire_in || expire_in === null) && { expire_in }),
+        ...((max_clicks || max_clicks === null) && { max_clicks }),
         ...((password || password === null) && { password })
       }
     );
@@ -650,12 +658,13 @@ function getTrustedCountryHeader(req) {
   return code;
 }
 
-function enqueueVisit(req, link) {
+function enqueueVisit(req, link, { skipIncrement = false } = {}) {
   const country = getTrustedCountryHeader(req) || (req.ip ? geoip.lookup(req.ip)?.country : undefined);
   queue.visit.add({
     userAgent: req.headers["user-agent"],
     country,
     referrer: req.get("Referrer"),
+    skipIncrement,
     link: { id: link.id, user_id: link.user_id }
   });
 }
@@ -691,9 +700,9 @@ async function redirect(req, res, next) {
 
   // 3. When no link, or link is expired, if has domain redirect to domain's homepage
   // otherwise redirect to 404
+  const fallbackUrl = domain?.homepage && utils.isSafeUrl(domain.homepage) ? domain.homepage : "/404";
   const isExpired = link?.expire_in && utils.parseDatetime(link.expire_in) < new Date();
   if (!link || isExpired) {
-    const fallbackUrl = domain?.homepage && utils.isSafeUrl(domain.homepage) ? domain.homepage : "/404";
     return res.redirect(fallbackUrl);
   }
 
@@ -709,6 +718,9 @@ async function redirect(req, res, next) {
 
   // 5. If wants to see link info, then redirect
   if (isRequestingInfo && !link.password) {
+    if (link.max_clicks != null && await query.link.isClickLimitReached(link.id)) {
+      return res.redirect(fallbackUrl);
+    }
     if (req.isHTML) {
       await auth.attachHeaderUser(req, res);
       res.render("url_info", { 
@@ -737,7 +749,19 @@ async function redirect(req, res, next) {
             const matches = await bcrypt.compare(password, link.password);
             if (matches) {
               const isBot = isbot(req.headers["user-agent"]);
-              if (req.method === "GET" && link.user_id && !isBot) {
+              if (link.max_clicks != null) {
+                if (req.method === "GET" && !isBot) {
+                  const claimed = await query.link.claimClick(link.id);
+                  if (!claimed) {
+                    return res.redirect(fallbackUrl);
+                  }
+                  if (link.user_id) {
+                    enqueueVisit(req, link, { skipIncrement: true });
+                  }
+                } else if (await query.link.isClickLimitReached(link.id)) {
+                  return res.redirect(fallbackUrl);
+                }
+              } else if (req.method === "GET" && link.user_id && !isBot) {
                 enqueueVisit(req, link);
               }
               let redirectTarget = link.target;
@@ -750,6 +774,9 @@ async function redirect(req, res, next) {
         }
       }
     }
+    if (link.max_clicks != null && await query.link.isClickLimitReached(link.id)) {
+      return res.redirect(fallbackUrl);
+    }
     await auth.attachHeaderUser(req, res);
     res.render("protected", {
       title: "Protected short link",
@@ -758,9 +785,21 @@ async function redirect(req, res, next) {
     return;
   }
 
-  // 7. Create link visit
+  // 7. Enforce click limit & create link visit
   const isBot = isbot(req.headers["user-agent"]);
-  if (req.method === "GET" && link.user_id && !isBot) {
+  if (link.max_clicks != null) {
+    if (req.method === "GET" && !isBot) {
+      const claimed = await query.link.claimClick(link.id);
+      if (!claimed) {
+        return res.redirect(fallbackUrl);
+      }
+      if (link.user_id) {
+        enqueueVisit(req, link, { skipIncrement: true });
+      }
+    } else if (await query.link.isClickLimitReached(link.id)) {
+      return res.redirect(fallbackUrl);
+    }
+  } else if (req.method === "GET" && link.user_id && !isBot) {
     enqueueVisit(req, link);
   }
 
@@ -805,8 +844,21 @@ async function redirectProtected(req, res) {
     throw new CustomError("Password is not correct.", 401);
   }
 
-  // 4. Create visit
-  if (link.user_id && !isbot(req.headers["user-agent"])) {
+  // 4. Enforce click limit & create visit
+  const isBot = isbot(req.headers["user-agent"]);
+  if (link.max_clicks != null) {
+    if (!isBot) {
+      const claimed = await query.link.claimClick(link.id);
+      if (!claimed) {
+        throw new CustomError("Couldn't find the link.", 400);
+      }
+      if (link.user_id) {
+        enqueueVisit(req, link, { skipIncrement: true });
+      }
+    } else if (await query.link.isClickLimitReached(link.id)) {
+      throw new CustomError("Couldn't find the link.", 400);
+    }
+  } else if (link.user_id && !isBot) {
     enqueueVisit(req, link);
   }
 
@@ -913,9 +965,44 @@ async function stats(req, res) {
   });
 };
 
+async function checkSlug(req, res) {
+  const rawSlug = typeof req.query.customurl === "string" ? req.query.customurl.trim() : "";
+  if (!rawSlug) {
+    return res.status(400).json({ available: false, reason: "empty" });
+  }
+  if (rawSlug.length > 64 || (!utils.customAddressRegex.test(rawSlug) && !utils.customAlphabetRegex.test(rawSlug))) {
+    return res.status(200).json({ available: false, reason: "invalid" });
+  }
+  if (utils.preservedURLsSet.has(rawSlug.toLowerCase())) {
+    return res.status(200).json({ available: false, reason: "reserved" });
+  }
+
+  let domain_id = null;
+  const rawDomain = typeof req.query.domain === "string" ? req.query.domain.trim() : "";
+  if (rawDomain) {
+    const normalizedDomain = utils.normalizeHostname(rawDomain);
+    if (normalizedDomain && normalizedDomain !== utils.DEFAULT_HOST) {
+      const domain = await query.domain.find({ address: normalizedDomain });
+      const canUseOwn = !env.DISALLOW_CUSTOM_DOMAINS || req.user.admin;
+      const allowed = domain && !domain.banned && (domain.shared || (canUseOwn && domain.user_id === req.user.id));
+      if (!allowed) {
+        return res.status(400).json({ available: false, reason: "invalid_domain" });
+      }
+      domain_id = domain.id;
+    }
+  }
+
+  const existing = await query.link.find({ address: rawSlug, domain_id });
+  return res.status(200).json({
+    available: !existing,
+    reason: existing ? "taken" : "available",
+  });
+}
+
 module.exports = {
   ban,
   bulkRemove,
+  checkSlug,
   create,
   edit,
   editAdmin,

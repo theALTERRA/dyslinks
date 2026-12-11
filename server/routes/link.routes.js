@@ -30,6 +30,14 @@ router.get(
   link.getAdmin
 );
 
+router.get(
+  "/check-slug",
+  auth.apikey,
+  auth.jwt,
+  helpers.rateLimit({ window: 60, limit: 120 }),
+  link.checkSlug
+);
+
 router.options("/", cors());
 
 router.post(

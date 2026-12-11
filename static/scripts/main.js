@@ -15,6 +15,22 @@ document.body.addEventListener("htmx:configRequest", function (evt) {
       evt.detail.parameters.skip = "0";
     }
   }
+  const reqElt = (evt.detail && evt.detail.elt) || evt.target;
+  if (reqElt && reqElt.id === "shortener-form" && evt.detail && evt.detail.parameters) {
+    const expireInput = document.getElementById("expire_in");
+    const rawExpire = evt.detail.parameters.expire_in;
+    if (
+      expireInput &&
+      expireInput.type === "datetime-local" &&
+      typeof rawExpire === "string" &&
+      rawExpire.trim()
+    ) {
+      const parsed = new Date(rawExpire.trim());
+      if (Number.isFinite(parsed.getTime())) {
+        evt.detail.parameters.expire_in = parsed.toISOString();
+      }
+    }
+  }
 });
 
 // screen-reader polite live announcer & top-layer popover toast notification
@@ -279,8 +295,155 @@ function resetForm(id) {
 }
 document.body.addEventListener("resetChangePasswordForm", resetForm("change-password"));
 document.body.addEventListener("resetChangeEmailForm", resetForm("change-email"));
+// sync password protection switch, native switch fallback role, & datetime-local min
+function syncPasswordProtection(root, shouldFocus) {
+  const scope = root && root.querySelectorAll ? root : document;
+  const toggleSwitch = (scope.querySelector && scope.querySelector("#password-enabled")) || document.getElementById("password-enabled");
+  const pwInput = (scope.querySelector && scope.querySelector("#password")) || document.getElementById("password");
+  if (!toggleSwitch) return;
+  if (typeof HTMLInputElement !== "undefined" && !("switch" in HTMLInputElement.prototype)) {
+    if (toggleSwitch.setAttribute) toggleSwitch.setAttribute("role", "switch");
+    if (document.documentElement && document.documentElement.classList) {
+      document.documentElement.classList.add("no-native-switch");
+    }
+  }
+  if (!pwInput) return;
+  const enabled = Boolean(toggleSwitch.checked);
+  pwInput.disabled = !enabled;
+  const wrapper = pwInput.closest ? pwInput.closest(".password-input-wrapper") : null;
+  const eyeBtn = wrapper && wrapper.querySelector ? wrapper.querySelector(".password-toggle") : null;
+  if (eyeBtn) {
+    eyeBtn.disabled = !enabled;
+  }
+  if (!enabled) {
+    if (pwInput.type === "text") {
+      pwInput.type = "password";
+    }
+    syncPasswordToggles(wrapper || document);
+  } else if (shouldFocus && typeof pwInput.focus === "function") {
+    pwInput.focus();
+  }
+}
+
+function formatLocalDatetimeInput(date) {
+  const pad = function (n) { return String(n).padStart(2, "0"); };
+  return (
+    date.getFullYear() +
+    "-" +
+    pad(date.getMonth() + 1) +
+    "-" +
+    pad(date.getDate()) +
+    "T" +
+    pad(date.getHours()) +
+    ":" +
+    pad(date.getMinutes())
+  );
+}
+
+function syncExpireMin() {
+  const expireEl = document.getElementById("expire_in");
+  if (!expireEl || expireEl.type !== "datetime-local" || !expireEl.setAttribute) return;
+  const minDate = new Date(Date.now() + 60_000);
+  expireEl.setAttribute("min", formatLocalDatetimeInput(minDate));
+}
+
+// live custom slug availability check (debounced, abortable, sequence-guarded)
+let slugCheckTimer = null;
+let slugCheckSeq = 0;
+let slugCheckController = null;
+
+function setSlugStatus(state, text) {
+  const statusEl = document.getElementById("slug-status");
+  if (!statusEl) return;
+  const textEl = statusEl.querySelector ? statusEl.querySelector(".slug-status-text") : null;
+  if (!state) {
+    statusEl.hidden = true;
+    if (statusEl.dataset) delete statusEl.dataset.state;
+    if (textEl) textEl.textContent = "";
+    return;
+  }
+  statusEl.hidden = false;
+  if (statusEl.dataset) statusEl.dataset.state = state;
+  if (textEl) textEl.textContent = text || "";
+}
+
+function cancelSlugCheck() {
+  clearTimeout(slugCheckTimer);
+  slugCheckSeq += 1;
+  if (slugCheckController && typeof slugCheckController.abort === "function") {
+    slugCheckController.abort();
+    slugCheckController = null;
+  }
+}
+
+function scheduleSlugCheck(immediate) {
+  const slugInput = document.getElementById("customurl");
+  if (!slugInput || !slugInput.dataset || slugInput.dataset.slugCheck !== "true") {
+    setSlugStatus(null);
+    return;
+  }
+  const slug = typeof slugInput.value === "string" ? slugInput.value.trim() : "";
+  cancelSlugCheck();
+  if (!slug) {
+    setSlugStatus(null);
+    return;
+  }
+  if (typeof fetch !== "function") return;
+  const seq = ++slugCheckSeq;
+  const domainEl = document.getElementById("domain");
+  const domainVal = domainEl && typeof domainEl.value === "string" ? domainEl.value.trim() : "";
+
+  const runCheck = async function () {
+    setSlugStatus("checking", "Checking...");
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    slugCheckController = controller;
+    try {
+      const params = new URLSearchParams({ customurl: slug });
+      if (domainVal) params.set("domain", domainVal);
+      const res = await fetch("/api/links/check-slug?" + params.toString(), {
+        headers: { Accept: "application/json" },
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (seq !== slugCheckSeq) return;
+      if (!res || !res.ok) {
+        setSlugStatus(null);
+        return;
+      }
+      const data = await res.json();
+      if (seq !== slugCheckSeq) return;
+      if (data && data.available) {
+        setSlugStatus("available", "Available");
+      } else if (data && data.reason === "reserved") {
+        setSlugStatus("reserved", "Reserved");
+      } else if (data && data.reason === "invalid") {
+        setSlugStatus("invalid", "Invalid");
+      } else if (data && data.reason === "taken") {
+        setSlugStatus("taken", "Taken");
+      } else {
+        setSlugStatus(null);
+      }
+    } catch (_) {
+      if (seq === slugCheckSeq) {
+        setSlugStatus(null);
+      }
+    } finally {
+      if (slugCheckController === controller) {
+        slugCheckController = null;
+      }
+    }
+  };
+
+  if (immediate) {
+    runCheck();
+  } else {
+    slugCheckTimer = setTimeout(runCheck, 280);
+  }
+}
+
 document.body.addEventListener("resetShortenerForm", function () {
-  ["target", "customurl", "password", "expire_in", "description"].forEach(function (id) {
+  cancelSlugCheck();
+  setSlugStatus(null);
+  ["target", "customurl", "password", "expire_in", "max_clicks", "description"].forEach(function (id) {
     const el = document.getElementById(id);
     if (el) {
       el.value = "";
@@ -291,8 +454,14 @@ document.body.addEventListener("resetShortenerForm", function () {
       if (el.removeAttribute) el.removeAttribute("aria-describedby");
     }
   });
+  const pwSwitch = document.getElementById("password-enabled");
+  if (pwSwitch) {
+    pwSwitch.checked = false;
+  }
   const form = document.getElementById("shortener-form");
+  syncPasswordProtection(form || document, false);
   syncPasswordToggles(form || document);
+  syncExpireMin();
   const domainEl = document.getElementById("domain");
   const labelVal = document.getElementById("customurl-label-value");
   if (domainEl && labelVal) {
@@ -1405,6 +1574,9 @@ document.addEventListener("toggle", function (evt) {
     if (hiddenInput) {
       hiddenInput.value = target.open ? "1" : "";
     }
+    if (target.open) {
+      syncExpireMin();
+    }
   }
 }, true);
 
@@ -1428,6 +1600,8 @@ function syncDialogContent(root, skipAutofocus) {
 
 updateLinksNav();
 syncLinkSelectionUI();
+syncPasswordProtection(document, false);
+syncExpireMin();
 scheduleRedirects(document);
 
 document.body.addEventListener("htmx:load", function (evt) {
@@ -1436,8 +1610,10 @@ document.body.addEventListener("htmx:load", function (evt) {
 
 document.body.addEventListener("htmx:afterSwap", function (evt) {
   const swapped = evt && evt.target ? evt.target : document;
+  syncPasswordProtection(swapped, false);
   syncPasswordToggles(swapped);
   syncPreservedFieldAria(swapped);
+  syncExpireMin();
   syncEditRowExpanded(document);
   scheduleRedirects(swapped);
   if (evt && evt.target) {
@@ -1721,14 +1897,25 @@ document.addEventListener("click", function (event) {
   }
 });
 
+document.body.addEventListener("input", function (event) {
+  const el = event.target;
+  if (!el) return;
+  if (el.id === "customurl") {
+    scheduleSlugCheck(false);
+  }
+});
+
 document.addEventListener("change", function (event) {
   const el = event.target;
   if (!el || !el.dataset) return;
   const action = el.dataset.action;
 
   if (action === "update-domain-label") {
-    const span = document.querySelector("#customurl-label span");
+    const span = document.getElementById("customurl-label-value") || document.querySelector("#customurl-label span");
     if (span) span.textContent = el.value + "/";
+    scheduleSlugCheck(true);
+  } else if (action === "toggle-password-protection") {
+    syncPasswordProtection(document, true);
   } else if (action === "reset-table-nav") {
     resetTableNav();
     htmx.trigger("body", "reloadMainTable");

@@ -159,6 +159,9 @@ function newPassword(req, res, next) {
 
 function createLink(req, res, next) {
   res.locals.show_advanced = !!req.body?.show_advanced;
+  if (req.user && !res.locals.user) {
+    res.locals.user = utils.sanitize.user_view(req.user);
+  }
   next();
 }
 

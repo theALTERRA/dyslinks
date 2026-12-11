@@ -23,6 +23,7 @@ async function createLinkTable(knex) {
         .inTable("domains");
       table.string("password");
       table.dateTime("expire_in");
+      table.integer("max_clicks").unsigned();
       table.string("target", 2040).notNullable();
       table
         .integer("user_id")
@@ -59,6 +60,13 @@ async function createLinkTable(knex) {
           .notNullable()
           .defaultTo(knex.fn.uuid());
       }
+    });
+  }
+
+  const hasMaxClicks = await knex.schema.hasColumn("links", "max_clicks");
+  if (!hasMaxClicks) {
+    await knex.schema.alterTable("links", table => {
+      table.integer("max_clicks").unsigned().nullable();
     });
   }
 }
