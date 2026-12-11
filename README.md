@@ -35,7 +35,7 @@
 
 ## Quick Start (Docker Compose)
 
-Multi-arch images (`linux/amd64`, `linux/arm64`) are published to `ghcr.io/thealterra/dyslinks:latest` (and semver tags such as `:2.1.7`).
+Multi-arch images (`linux/amd64`, `linux/arm64`) are published to `ghcr.io/thealterra/dyslinks:latest` (and semver tags such as `:2.1.8`).
 
 ### 1. Download `docker-compose.yml` & create `.env`
 
