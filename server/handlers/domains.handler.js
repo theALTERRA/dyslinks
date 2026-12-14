@@ -1,3 +1,4 @@
+const validators = require("./validators.handler");
 const locals = require("./locals.handler");
 const query = require("../queries");
 const redis = require("../redis");
@@ -7,8 +8,33 @@ const env = require("../env");
 
 const { CustomError, sanitize } = utils;
 
+async function validateDomainHomepageTarget(homepage, domainAddress, res) {
+  if (!homepage) return;
+  const homepageDomain = utils.normalizeHostname(URL.parse(homepage)?.hostname);
+  const normalizedDomainAddress = utils.normalizeHostname(domainAddress);
+  if (homepageDomain && normalizedDomainAddress && homepageDomain === normalizedDomainAddress) {
+    const error = "Homepage cannot point to the domain itself.";
+    res.locals.errors = { homepage: error };
+    throw new CustomError(error, 400);
+  }
+  const homepageLookupHost = utils.extractLookupHostname(homepage);
+  try {
+    await Promise.all([
+      validators.bannedDomain(homepageDomain),
+      validators.bannedHost(homepageLookupHost),
+    ]);
+  } catch (err) {
+    if (err instanceof CustomError) {
+      res.locals.errors = { homepage: err.message };
+    }
+    throw err;
+  }
+}
+
 async function add(req, res) {
   const { address, homepage } = req.body;
+
+  await validateDomainHomepageTarget(homepage, address, res);
 
   let domain;
   try {
@@ -47,6 +73,8 @@ async function add(req, res) {
 
 async function addAdmin(req, res) {
   const { address, banned, homepage, shared } = req.body;
+
+  await validateDomainHomepageTarget(homepage, address, res);
 
   let domain;
   try {
@@ -95,6 +123,8 @@ async function edit(req, res) {
 
   const homepage = req.body.homepage ? req.body.homepage : null;
 
+  await validateDomainHomepageTarget(homepage, domain.address, res);
+
   const [updatedDomain] = await query.domain.update(
     { id: domain.id },
     { homepage }
@@ -131,6 +161,8 @@ async function editAdmin(req, res) {
   }
 
   const homepage = req.body.homepage ? req.body.homepage : null;
+
+  await validateDomainHomepageTarget(homepage, domain.address, res);
 
   const [updatedDomain] = await query.domain.update(
     { id: domain.id },

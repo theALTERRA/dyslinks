@@ -237,7 +237,7 @@ function isSafeUrl(value, { allowCustomProtocols = false } = {}) {
   return ALLOWED_CUSTOM_PROTOCOLS.has(protocol);
 }
 
-const charsNeedEscapeInRegExp = ".$*+?()[]{}|^-";
+const charsNeedEscapeInRegExp = "\\.$*+?()[]{}|^-";
 const customAlphabetEscaped = env.LINK_CUSTOM_ALPHABET
   .split("").map(c => charsNeedEscapeInRegExp.includes(c) ? "\\" + c : c).join("");
 const customAlphabetRegex = new RegExp(`^[${customAlphabetEscaped}_-]+$`);
@@ -355,6 +355,24 @@ function normalizeHostname(host) {
     .replace(/^www\./i, "")
     .replace(/\.+(?=(?::\d+)?$)/, "")
     .toLowerCase();
+}
+
+function extractLookupHostname(url) {
+  const hostname = typeof url === "string" ? URL.parse(url)?.hostname : "";
+  if (!hostname) return "";
+  return hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+}
+
+function getRequestHost(req, defaultDomain = env.DEFAULT_DOMAIN) {
+  const trustProxyFn = req?.app?.get?.("trust proxy fn");
+  const isTrustedProxy = typeof trustProxyFn === "function" && trustProxyFn(req?.socket?.remoteAddress, 0);
+  const rawForwardedHost = isTrustedProxy ? req?.headers?.["x-forwarded-host"] : null;
+  const forwardedHost = rawForwardedHost
+    ? String(rawForwardedHost).split(",").map(h => h.trim()).filter(Boolean).pop()
+    : null;
+  const rawHost = forwardedHost || req?.headers?.host || "";
+  const { host, hostname } = normalizeHostHeader(rawHost, defaultDomain);
+  return { host, hostname, rawHost, forwardedHost, isTrustedProxy };
 }
 
 function normalizeHostHeader(hostHeader, defaultDomain = env.DEFAULT_DOMAIN) {
@@ -841,12 +859,14 @@ module.exports = {
   deleteCurrentToken,
   DUMMY_BCRYPT_HASH,
   escapeHtml,
+  extractLookupHostname,
   generateId,
   generateRandomPassword,
   generateRandomSlug,
   getCustomCSSFileNames,
   getDifferenceFunction,
   getInitStats,
+  getRequestHost,
   getShortURL,
   getSiteURL,
   getStatsPeriods,

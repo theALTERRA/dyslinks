@@ -49,7 +49,7 @@ function initAppLocals(app) {
 }
 
 function config(req, res, next) {
-  const { host: reqHost } = utils.normalizeHostHeader(req.headers.host);
+  const { host: reqHost } = utils.getRequestHost(req);
   const isCustomDomain = !!reqHost && reqHost !== utils.DEFAULT_HOST;
   res.locals.site_url = isCustomDomain ? SITE_ORIGIN : "";
   next();

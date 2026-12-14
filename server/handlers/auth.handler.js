@@ -185,6 +185,7 @@ async function signup(req, res) {
   }
 
   if (req.suppressSignupEmail) {
+    await bcrypt.compare(req.body.password, utils.DUMMY_BCRYPT_HASH);
     if (req.isHTML) {
       res.render("partials/auth/verify");
       return;
@@ -194,7 +195,8 @@ async function signup(req, res) {
 
   let user;
   if (req.existingUnverifiedUser) {
-    // Never overwrite password for an existing unverified account; only rotate verification token
+    // Equalize password-work timing and never overwrite password for an existing unverified account
+    await bcrypt.compare(req.body.password, utils.DUMMY_BCRYPT_HASH);
     user = await query.user.update(
       { id: req.existingUnverifiedUser.id },
       {
@@ -219,7 +221,11 @@ async function signup(req, res) {
     }
   }
   
-  await mail.verification(user);
+  if (user) {
+    mail.verification(user).catch((error) => {
+      console.error("Send verification email error:\n", error);
+    });
+  }
 
   if (req.isHTML) {
     res.render("partials/auth/verify");
@@ -275,7 +281,12 @@ async function createAdminUser(req, res) {
       !knex.isSQLite ? { isolationLevel: "serializable" } : undefined
     );
   } catch (err) {
-    if (err?.code === "40001" || utils.isUniqueConstraintError(err)) {
+    if (
+      err?.code === "40001" ||
+      err?.code === "ER_LOCK_DEADLOCK" ||
+      err?.sqlState === "40001" ||
+      utils.isUniqueConstraintError(err)
+    ) {
       throw new CustomError("Can not create the admin user because a user already exists.", 400);
     }
     throw err;

@@ -8,6 +8,11 @@ const env = require("../env");
 
 const router = Router();
 
+function noStore(req, res, next) {
+  res.setHeader("Cache-Control", "no-store");
+  next();
+}
+
 // pages
 router.get(
   "/",
@@ -33,6 +38,7 @@ router.get(
 
 router.get(
   "/login/oidc",
+  noStore,
   locals.viewTemplate("login"),
   auth.featureAccess([env.OIDC_ENABLED]),
   auth.jwtLoosePage,
@@ -55,6 +61,7 @@ router.get(
 
 router.get(
   "/create-admin",
+  noStore,
   renders.createAdmin
 );
 
@@ -67,6 +74,7 @@ router.get(
 
 router.get(
   "/settings",
+  noStore,
   auth.jwtPage,
   locals.userSettings,
   renders.settings
@@ -74,6 +82,7 @@ router.get(
 
 router.get(
   "/admin",
+  noStore,
   auth.jwtPage,
   auth.admin,
   locals.userBasic,
@@ -82,6 +91,7 @@ router.get(
 
 router.get(
   "/stats",
+  noStore,
   auth.jwtPage,
   locals.userBasic,
   renders.stats
@@ -111,6 +121,7 @@ router.get(
 
 router.get(
   "/reset-password/:resetPasswordToken",
+  noStore,
   auth.jwtLoosePage,
   locals.userBasic,
   renders.resetPasswordSetNewPassword
@@ -118,6 +129,7 @@ router.get(
 
 router.get(
   "/verify-email/:changeEmailToken",
+  noStore,
   auth.jwtLoosePage,
   locals.userBasic,
   renders.verifyChangeEmail
@@ -125,6 +137,7 @@ router.get(
 
 router.get(
   "/verify/:verificationToken",
+  noStore,
   auth.jwtLoosePage,
   locals.userBasic,
   renders.verify

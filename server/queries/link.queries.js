@@ -82,6 +82,29 @@ function applyDomainFilter(query, domain) {
   return true;
 }
 
+function applyLinkSearchFilter(query, search, { includeDomain = false } = {}) {
+  if (!search) return;
+  const driver = query?.client?.driverName || knex.client.driverName;
+  const isMySQL = driver === "mysql" || driver === "mysql2";
+
+  if (isMySQL) {
+    const cols = includeDomain
+      ? "CONVERT(description USING utf8mb4), CONVERT(links.address USING utf8mb4), CONVERT(target USING utf8mb4), CONVERT(domains.address USING utf8mb4)"
+      : "CONVERT(description USING utf8mb4), CONVERT(links.address USING utf8mb4), CONVERT(target USING utf8mb4)";
+    knexUtils.whereLikeEscaped(
+      query,
+      knex.raw(`LOWER(concat_ws(' ', ${cols}))`),
+      String(search).toLowerCase()
+    );
+    return;
+  }
+
+  const expr = includeDomain
+    ? knex.raw("concat_ws(' ', description, links.address, target, domains.address)")
+    : knex.raw("concat_ws(' ', description, links.address, target)");
+  knexUtils.whereLikeEscaped(query, expr, search);
+}
+
 function applyUserLinkFilters(query, match, params, { alwaysJoinDomains = true } = {}) {
   applyMatch(query, match);
 
@@ -92,11 +115,7 @@ function applyUserLinkFilters(query, match, params, { alwaysJoinDomains = true }
   const usedDomainTable = params?.domain ? applyDomainFilter(query, params.domain) : false;
 
   if (params?.search) {
-    knexUtils.whereLikeEscaped(
-      query,
-      knex.raw("concat_ws(' ', description, links.address, target, domains.address)"),
-      params.search
-    );
+    applyLinkSearchFilter(query, params.search, { includeDomain: true });
   }
 
   if (
@@ -140,11 +159,7 @@ async function totalAdmin(match, params) {
   }
 
   if (params?.search) {
-    knexUtils.whereLikeEscaped(
-      query,
-      knex.raw("concat_ws(' ', description, links.address, target)"),
-      params.search
-    );
+    applyLinkSearchFilter(query, params.search);
   }
 
   if (params?.domain) {
@@ -217,11 +232,7 @@ async function getAdmin(match, params) {
   }
 
   if (params?.search) {
-    knexUtils.whereLikeEscaped(
-      query,
-      knex.raw("concat_ws(' ', description, links.address, target)"),
-      params.search
-    );
+    applyLinkSearchFilter(query, params.search);
   }
 
   if (params?.domain) {
@@ -470,6 +481,7 @@ async function isClickLimitReached(id) {
 }
 
 module.exports = {
+  applyLinkSearchFilter,
   normalizeMatch,
   batchRemove,
   batchRemoveFiltered,

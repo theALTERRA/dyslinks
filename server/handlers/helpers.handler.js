@@ -155,6 +155,15 @@ function verifyOrigin(req, res, next) {
     return next();
   }
 
+  const isAnonymousCreateLinkRoute =
+    !env.DISALLOW_ANONYMOUS_LINKS &&
+    method === "POST" &&
+    !req.cookies?.token &&
+    /^\/api(?:\/v2)?\/links\/?(?:\?|$)/i.test(req.originalUrl || "");
+  if (isAnonymousCreateLinkRoute) {
+    return next();
+  }
+
   const originHeader = req.headers.origin;
   const refererHeader = req.headers.referer;
   const secFetchSite = req.headers["sec-fetch-site"];
@@ -163,15 +172,9 @@ function verifyOrigin(req, res, next) {
     return next(new CustomError("Forbidden cross-origin request.", 403));
   }
 
-  const trustProxyFn = req.app.get("trust proxy fn");
-  const isTrustedProxy = typeof trustProxyFn === "function" && trustProxyFn(req.socket?.remoteAddress, 0);
-  const rawForwardedHost = isTrustedProxy ? req.headers["x-forwarded-host"] : null;
-  const forwardedHost = rawForwardedHost
-    ? String(rawForwardedHost).split(",").map(h => h.trim()).filter(Boolean).pop()
-    : null;
   const defaultDomain = env.DEFAULT_DOMAIN.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
   const defaultHost = utils.normalizeHostname(defaultDomain);
-  const { host: reqHost } = utils.normalizeHostHeader(forwardedHost || req.headers.host, defaultDomain);
+  const { host: reqHost, forwardedHost } = utils.getRequestHost(req, defaultDomain);
   const isCustomDomainRequest = Boolean(reqHost && reqHost !== defaultHost);
   const allowedHosts = new Set(
     [defaultDomain, forwardedHost, req.headers.host]

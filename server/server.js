@@ -79,13 +79,7 @@ const httpCustomDomainHelmet = helmet({
 
 app.use((req, res, next) => {
   if (env.isProd && !isLocalDefaultDomain && !env.CUSTOM_DOMAIN_USE_HTTPS) {
-    const trustProxyFn = req.app.get("trust proxy fn");
-    const isTrustedProxy = typeof trustProxyFn === "function" && trustProxyFn(req.socket?.remoteAddress, 0);
-    const rawForwardedHost = isTrustedProxy ? req.headers["x-forwarded-host"] : null;
-    const forwardedHost = rawForwardedHost
-      ? String(rawForwardedHost).split(",").map(h => h.trim()).filter(Boolean).pop()
-      : null;
-    const { host } = utils.normalizeHostHeader(forwardedHost || req.headers.host, env.DEFAULT_DOMAIN);
+    const { host } = utils.getRequestHost(req, env.DEFAULT_DOMAIN);
     if (host && host !== defaultHostNormalized) {
       return httpCustomDomainHelmet(req, res, next);
     }

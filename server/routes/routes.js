@@ -12,6 +12,10 @@ const renderRouter = Router();
 renderRouter.use(renders);
 
 const apiRouter = Router();
+apiRouter.use((req, res, next) => {
+  res.setHeader("Cache-Control", "no-store");
+  next();
+});
 apiRouter.use(locals.noLayout);
 apiRouter.use("/domains", domains);
 apiRouter.use("/health", health);

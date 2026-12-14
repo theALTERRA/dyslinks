@@ -133,7 +133,8 @@ async function resetPasswordSetNewPassword(req, res) {
     const user = await query.user.find(
       {
         reset_password_token,
-        reset_password_expires: [">", utils.dateToUTC(new Date())]
+        reset_password_expires: [">", utils.dateToUTC(new Date())],
+        banned: false,
       }
     );
     if (user) {

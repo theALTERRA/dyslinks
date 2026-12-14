@@ -346,20 +346,20 @@ const createLink = [
     .isString()
     .withMessage("Domain should be string.")
     .bail()
-    .customSanitizer((value, { req }) => {
+    .custom((value, { req }) => {
       req.domainExplicit = true;
+      return Boolean(utils.normalizeHostname(value));
+    })
+    .withMessage("You can't use this domain.")
+    .bail()
+    .customSanitizer((value) => {
       const normalized = utils.normalizeHostname(value);
-      return !normalized || normalized === utils.DEFAULT_HOST ? null : normalized;
+      return normalized === utils.DEFAULT_HOST ? null : normalized;
     })
     .custom(checkUser)
     .withMessage("Only users can use this field.")
     .bail()
-    .custom(async (address, ctx) => {
-      if (!address) {
-        return Promise.reject();
-      }
-      return domainAllowedCheck(address, ctx);
-    })
+    .custom(domainAllowedCheck)
     .withMessage("You can't use this domain.")
 ];
 
@@ -689,11 +689,13 @@ async function bannedDomain(domain) {
 };
 
 async function bannedHost(domain) {
-  if (!domain) return;
+  if (typeof domain !== "string") return;
+  const lookupHost = domain.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (!lookupHost) return;
 
   let records = [];
   try {
-    records = await dnsLookup(domain, { all: true });
+    records = await dnsLookup(lookupHost, { all: true });
   } catch {
     return;
   }

@@ -124,6 +124,7 @@ async function create(req, res) {
   const domain_id = fetched_domain ? fetched_domain.id : null;
   
   const targetDomain = utils.normalizeHostname(URL.parse(target)?.hostname);
+  const targetLookupHost = utils.extractLookupHostname(target);
   const shouldReuse = reuse === true && !!req.user;
 
   const [existingLink, existingCustomUrl] = await Promise.all([
@@ -139,7 +140,7 @@ async function create(req, res) {
         domain_id
       }),
     validators.bannedDomain(targetDomain),
-    validators.bannedHost(targetDomain)
+    validators.bannedHost(targetLookupHost)
   ]);
   
   // if "reuse" is true, try to return
@@ -301,6 +302,7 @@ async function editLink(req, res, { template, sanitizeHtml }) {
   const { address, target, description, expire_in, max_clicks, password } = req.body;
 
   const targetDomain = target && utils.normalizeHostname(URL.parse(target)?.hostname);
+  const targetLookupHost = target && utils.extractLookupHostname(target);
   const domain_id = link.domain_id || null;
 
   const tasks = await Promise.all([
@@ -310,7 +312,7 @@ async function editLink(req, res, { template, sanitizeHtml }) {
         domain_id
       }),
     target && validators.bannedDomain(targetDomain),
-    target && validators.bannedHost(targetDomain)
+    target && validators.bannedHost(targetLookupHost)
   ]);
 
   // Check if custom link already exists
@@ -514,10 +516,11 @@ async function ban(req, res) {
   }
 
   const domain = utils.normalizeHostname(URL.parse(preflightLink.target)?.hostname);
+  const lookupHost = utils.extractLookupHostname(preflightLink.target);
 
   let hostAddresses = [];
-  if (body.host && domain) {
-    const dnsRecords = await dnsLookup(domain, { all: true }).catch(() => {
+  if (body.host && lookupHost) {
+    const dnsRecords = await dnsLookup(lookupHost, { all: true }).catch(() => {
       throw new CustomError("Couldn't fetch DNS info.");
     });
     hostAddresses = [...new Set((dnsRecords || []).map(r => r?.address).filter(Boolean))];
@@ -525,10 +528,7 @@ async function ban(req, res) {
 
   const { link, cacheKeys } = await knex.transaction(async (trx) => {
     const now = utils.dateToUTC(new Date());
-    const linkQuery = trx("links")
-      .select("links.*", "domains.address as domain")
-      .leftJoin("domains", "links.domain_id", "domains.id")
-      .where("links.uuid", id);
+    const linkQuery = trx("links").where("uuid", id);
     if (!knex.isSQLite) {
       linkQuery.forUpdate();
     }
@@ -540,6 +540,14 @@ async function ban(req, res) {
 
     if (targetLink.banned) {
       throw new CustomError("Link has been banned already.", 400);
+    }
+
+    if (targetLink.domain_id) {
+      const linkDomain = await trx("domains")
+        .select("address")
+        .where("id", targetLink.domain_id)
+        .first();
+      targetLink.domain = linkDomain?.address;
     }
 
     const keys = [];
@@ -674,7 +682,7 @@ async function redirect(req, res, next) {
   if (utils.preservedURLsSet.has(normalizedPath)) return next();
 
   // 1. If custom domain, get domain info
-  const { host, hostname } = utils.normalizeHostHeader(req.headers.host);
+  const { host, hostname } = utils.getRequestHost(req);
   const isCustomHost = !!host && host !== utils.DEFAULT_HOST;
   const domain = isCustomHost
     ? await query.domain.find({ address: hostname })
@@ -716,6 +724,10 @@ async function redirect(req, res, next) {
     return res.redirect("/404");
   }
 
+  if (link.max_clicks != null || link.expire_in || link.password) {
+    res.setHeader("Cache-Control", "no-store");
+  }
+
   // 5. If wants to see link info, then redirect
   if (isRequestingInfo && !link.password) {
     if (link.max_clicks != null && await query.link.isClickLimitReached(link.id)) {
@@ -750,16 +762,18 @@ async function redirect(req, res, next) {
             if (matches) {
               const isBot = isbot(req.headers["user-agent"]);
               if (link.max_clicks != null) {
-                if (req.method === "GET" && !isBot) {
-                  const claimed = await query.link.claimClick(link.id);
-                  if (!claimed) {
+                if (req.method !== "GET") {
+                  if (await query.link.isClickLimitReached(link.id)) {
                     return res.redirect(fallbackUrl);
                   }
-                  if (link.user_id) {
-                    enqueueVisit(req, link, { skipIncrement: true });
-                  }
-                } else if (await query.link.isClickLimitReached(link.id)) {
+                  return res.set("Allow", "GET").status(405).end();
+                }
+                const claimed = await query.link.claimClick(link.id);
+                if (!claimed) {
                   return res.redirect(fallbackUrl);
+                }
+                if (link.user_id && !isBot) {
+                  enqueueVisit(req, link, { skipIncrement: true });
                 }
               } else if (req.method === "GET" && link.user_id && !isBot) {
                 enqueueVisit(req, link);
@@ -788,16 +802,18 @@ async function redirect(req, res, next) {
   // 7. Enforce click limit & create link visit
   const isBot = isbot(req.headers["user-agent"]);
   if (link.max_clicks != null) {
-    if (req.method === "GET" && !isBot) {
-      const claimed = await query.link.claimClick(link.id);
-      if (!claimed) {
+    if (req.method !== "GET") {
+      if (await query.link.isClickLimitReached(link.id)) {
         return res.redirect(fallbackUrl);
       }
-      if (link.user_id) {
-        enqueueVisit(req, link, { skipIncrement: true });
-      }
-    } else if (await query.link.isClickLimitReached(link.id)) {
+      return res.set("Allow", "GET").status(405).end();
+    }
+    const claimed = await query.link.claimClick(link.id);
+    if (!claimed) {
       return res.redirect(fallbackUrl);
+    }
+    if (link.user_id && !isBot) {
+      enqueueVisit(req, link, { skipIncrement: true });
     }
   } else if (req.method === "GET" && link.user_id && !isBot) {
     enqueueVisit(req, link);
@@ -847,16 +863,12 @@ async function redirectProtected(req, res) {
   // 4. Enforce click limit & create visit
   const isBot = isbot(req.headers["user-agent"]);
   if (link.max_clicks != null) {
-    if (!isBot) {
-      const claimed = await query.link.claimClick(link.id);
-      if (!claimed) {
-        throw new CustomError("Couldn't find the link.", 400);
-      }
-      if (link.user_id) {
-        enqueueVisit(req, link, { skipIncrement: true });
-      }
-    } else if (await query.link.isClickLimitReached(link.id)) {
+    const claimed = await query.link.claimClick(link.id);
+    if (!claimed) {
       throw new CustomError("Couldn't find the link.", 400);
+    }
+    if (link.user_id && !isBot) {
+      enqueueVisit(req, link, { skipIncrement: true });
     }
   } else if (link.user_id && !isBot) {
     enqueueVisit(req, link);
@@ -890,7 +902,7 @@ async function redirectProtected(req, res) {
 };
 
 async function redirectCustomDomainHomepage(req, res, next) {
-  const { host, hostname } = utils.normalizeHostHeader(req.headers.host);
+  const { host, hostname } = utils.getRequestHost(req);
   if (!host || host === utils.DEFAULT_HOST) {
     next();
     return;
@@ -919,6 +931,9 @@ async function redirectCustomDomainHomepage(req, res, next) {
       }
     } else if (domain?.homepage && utils.isSafeUrl(domain.homepage)) {
       res.redirect(302, domain.homepage);
+      return;
+    } else if (domain && pathName !== "404") {
+      res.redirect(302, utils.getSiteURL());
       return;
     }
   }
