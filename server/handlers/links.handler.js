@@ -735,8 +735,9 @@ async function redirect(req, res, next) {
     }
     if (req.isHTML) {
       await auth.attachHeaderUser(req, res);
-      res.render("url_info", { 
+      res.render("url_info", {
         title: "Short link information",
+        is_http_target: utils.isHttpUrl(link.target),
         target: link.target,
         link: utils.getShortURL(link.address, link.domain).link
       });

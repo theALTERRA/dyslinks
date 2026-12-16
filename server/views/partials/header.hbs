@@ -1,7 +1,7 @@
 <header>
   <div class="header-inner">
     <div class="logo-wrapper">
-      <a class="logo nav" href="{{site_url}}/">
+      <a class="logo nav" href="{{site_url}}/"{{#ifEquals current_path '/'}} aria-current="page"{{/ifEquals}}>
         <svg class="logo-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true">
           <rect class="logo-d" x="3" y="3" width="2" height="10"/>
           <rect class="logo-d" x="5" y="3" width="4" height="2"/>
@@ -19,7 +19,7 @@
         </li>
         {{#if report_email}}
           <li>
-            <a class="nav" href="{{site_url}}/report">
+            <a class="nav" href="{{site_url}}/report"{{#ifEquals current_path '/report'}} aria-current="page"{{/ifEquals}}>
               Report
             </a>
           </li>
@@ -31,14 +31,14 @@
         {{#if user}}
           {{#if isAdmin}}
             <li>
-              <a class="nav-ghost" href="{{site_url}}/admin" aria-label="Admin">
+              <a class="nav-ghost" href="{{site_url}}/admin"{{#ifEquals current_path '/admin'}} aria-current="page"{{/ifEquals}} aria-label="Admin">
                 {{> icons/shield}}
                 <span>Admin</span>
               </a>
             </li>
           {{/if}}
           <li>
-            <a class="nav-ghost" href="{{site_url}}/settings" aria-label="Settings">
+            <a class="nav-ghost" href="{{site_url}}/settings"{{#ifEquals current_path '/settings'}} aria-current="page"{{/ifEquals}} aria-label="Settings">
               {{> icons/cog}}
               <span>Settings</span>
             </a>
@@ -55,7 +55,7 @@
         {{#unless user}}
           {{#unless login_disabled}}
             <li>
-              <a class="nav-ghost nav-ghost--bordered" href="{{site_url}}/login">
+              <a class="nav-ghost nav-ghost--bordered" href="{{site_url}}/login"{{#ifEquals current_path '/login'}} aria-current="page"{{/ifEquals}}>
                 {{#if disallow_registration}}Log in{{else}}Log in / Sign up{{/if}}
               </a>
             </li>

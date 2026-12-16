@@ -1,12 +1,10 @@
 <section id="apikey-wrapper" {{#if swap_oob}}hx-swap-oob="true"{{/if}}>
-  <h2>API</h2>
+  <h2>API key
+    {{#if user.apikey}}<span class="key-state key-state--active">Active</span>{{else}}<span class="key-state key-state--inactive">No key</span>{{/if}}
+  </h2>
   <p>
-    In addition to this website, you can use the API to create, delete and
-    get shortened URLs. If you're not familiar with API, don't generate the key.
-    DO NOT share this key on the client side of your website.
-    <a href="https://github.com/theALTERRA/dyslinks" target="_blank" rel="noopener noreferrer">
-      Read docs.
-    </a>
+    Manage short links from your server. Keep the key private and out of browser code.
+    <a href="https://github.com/theALTERRA/dyslinks" target="_blank" rel="noopener noreferrer">API documentation</a>
   </p>
   {{#if new_apikey}}
     <div id="apikey">
@@ -41,7 +39,7 @@
     </div>
   {{else if user.apikey}}
     <div id="apikey">
-      <p>An API key is active. Regenerating or revoking will immediately invalidate the current key.</p>
+      <p>An API key is active. Regenerating or revoking it immediately invalidates the current key.</p>
       {{#if error}}
         <p class="error" role="alert">{{error}}</p>
       {{/if}}

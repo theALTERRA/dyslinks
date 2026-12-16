@@ -63,24 +63,24 @@
           </button>
         </div>
         <select id="domains-select-banned" name="banned" aria-label="Filter by banned status" class="table-input ban" data-action="reset-table-nav">
-          <option value="">Banned...</option>
+          <option value="">All statuses</option>
           <option value="true" {{#ifEquals query.banned 'true'}}selected{{/ifEquals}}>Banned</option>
           <option value="false" {{#ifEquals query.banned 'false'}}selected{{/ifEquals}}>Not banned</option>
         </select>
       </div>
       <div>
         <select id="domains-select-links" name="links" aria-label="Filter by links" class="table-input links" data-action="reset-table-nav">
-          <option value="">Links...</option>
+          <option value="">Any link count</option>
           <option value="true" {{#ifEquals query.links 'true'}}selected{{/ifEquals}}>With links</option>
           <option value="false" {{#ifEquals query.links 'false'}}selected{{/ifEquals}}>No links</option>
         </select>
         <select id="domains-select-owner" name="owner" aria-label="Filter by owner" class="table-input owner" data-action="reset-table-nav">
-          <option value="">Owner...</option>
+          <option value="">All owners</option>
           <option value="true" {{#ifEquals query.owner 'true'}}selected{{/ifEquals}}>With owner</option>
           <option value="false" {{#ifEquals query.owner 'false'}}selected{{/ifEquals}}>No owner</option>
         </select>
         <select id="domains-select-shared" name="shared" aria-label="Filter by sharing" class="table-input shared" data-action="reset-table-nav">
-          <option value="">Sharing...</option>
+          <option value="">Any sharing</option>
           <option value="true" {{#ifEquals query.shared 'true'}}selected{{/ifEquals}}>Shared</option>
           <option value="false" {{#ifEquals query.shared 'false'}}selected{{/ifEquals}}>Private</option>
         </select>
@@ -100,11 +100,12 @@
           Add domain
         </button>
       </div>
+      <button type="button" class="link reset-filters" data-action="clear-all-filters">Clear filters</button>
     </search>
   </div>
-  <div class="table-scroll" tabindex="0" role="region" aria-labelledby="admin-table-title">
+  <div class="table-scroll" tabindex="0" role="tabpanel" aria-labelledby="tab-domains">
     <table class="data-table data-table--admin-domains">
-      <caption class="visually-hidden">Recent added domains</caption>
+      <caption class="visually-hidden">Recently added domains</caption>
       {{> admin/domains/thead}}
       {{> admin/domains/tbody}}
     </table>
@@ -115,5 +116,5 @@
   </div>
 </div>
 <template>
-  <h1 id="admin-table-title" hx-swap-oob="true">Recent added domains</h1>
+  <h1 id="admin-table-title" hx-swap-oob="true">Recently added domains</h1>
 </template>

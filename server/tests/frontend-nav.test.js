@@ -1517,3 +1517,320 @@ test("views column dynamically adjusts width for high click limits, clamps on na
   }
   assert.equal(styleVars.has("--views-col-size"), false);
 });
+
+test("shortener success focuses the confirmation and Shorten another keeps a new draft", () => {
+  const heading = createElement({ tagName: "h1" });
+  const target = createElement({ tagName: "input", value: "https://old.example" });
+  const env = loadMainScript({ extraById: { target, "short-link-ready": heading } });
+  for (const reset of env.listeners.body.resetShortenerForm) reset();
+  assert.equal(heading.focused, true);
+  assert.equal(target.value, "");
+  target.value = "https://draft.example";
+  const button = createElement({ tagName: "button", dataset: { action: "focus-shortener" } });
+  for (const click of env.listeners.document.click) click({ target: button });
+  assert.equal(target.focused, true);
+  assert.equal(target.value, "https://draft.example");
+});
+
+test("admin arrow keys wrap focus without changing the active resource until activation", () => {
+  const env = loadMainScript();
+  const move = (target, key, next) => {
+    let prevented = false;
+    for (const keydown of env.listeners.document.keydown) {
+      keydown({ target, key, preventDefault() { prevented = true; } });
+    }
+    assert.equal(prevented, true);
+    assert.equal(next.focused, true);
+    next.focused = false;
+  };
+  move(env.tabLinks, "ArrowLeft", env.tabDomains);
+  move(env.tabDomains, "ArrowRight", env.tabLinks);
+  move(env.tabUsers, "Home", env.tabLinks);
+  move(env.tabUsers, "End", env.tabDomains);
+  assert.equal(env.tabLinks.getAttribute("aria-selected"), "true");
+  assert.equal(env.htmxTriggers.length, 0);
+  for (const click of env.listeners.document.click) click({ target: env.tabUsers });
+  assert.deepEqual(env.tabNav.children.map(tab => tab.tabIndex), [-1, 0, -1]);
+});
+
+test("clear filters resets all toolbar searches and selects, preserving sort and returning focus", () => {
+  const controls = [];
+  const env = loadMainScript({
+    extraQueryAll: { ".table-toolbar search input[type=search], .table-toolbar search select": controls },
+  });
+  const owner = createElement({ tagName: "input", value: "owner" });
+  owner["htmx-internal-data"] = { lastValue: "owner" };
+  controls.push(env.searchInput, env.filterDomainSelect, owner);
+  env.filterDomainSelect.value = "example.com";
+  env.skipInput.value = "10";
+  env.sortInput.value = "views";
+  const button = createElement({ tagName: "button", dataset: { action: "clear-all-filters" } });
+  for (const click of env.listeners.document.click) click({ target: button });
+  assert.ok(controls.every(control => control.value === ""));
+  assert.equal(owner["htmx-internal-data"].lastValue, "");
+  assert.equal(env.skipInput.value, 0);
+  assert.equal(env.sortInput.value, "views");
+  assert.equal(env.searchInput.focused, true);
+  assert.equal(env.htmxTriggers.at(-1).eventName, "reloadMainTable");
+});
+
+test("chart disclosures switch between empty and populated periods without interpreting labels as markup", () => {
+  const { context, doc } = loadMainScript();
+  const canvas = createElement({ tagName: "canvas", dataset: {
+    day: "[]", week: JSON.stringify([{ name: "<example>[dot]org", value: 9 }]),
+  } });
+  const box = createElement({ tagName: "div", children: [canvas] });
+  box.after = panel => {
+    box.nextElementSibling = panel;
+    panel.replaceWith = box.after;
+  };
+  doc.querySelector = selector => selector === "canvas.referrers" ? canvas : null;
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, "../../static/scripts/stats.js"), "utf8"), context);
+  context.renderChartDetails("day");
+  assert.equal(box.hidden, true);
+  assert.match(box.nextElementSibling.textContent, /No data/);
+  context.renderChartDetails("week");
+  assert.equal(box.nextElementSibling.tagName, "DETAILS");
+  assert.equal(box.nextElementSibling.open, true, "data is open when Chart.js is unavailable");
+  assert.deepEqual(box.nextElementSibling.children[1].children.map(item => item.textContent), ["<example>.org", "9"]);
+  context.renderChartDetails("day");
+  assert.equal(box.nextElementSibling.tagName, "P");
+});
+
+test("stats country list includes all regions beyond the first eight and clears stale data", () => {
+  const list = createElement({ tagName: "div" });
+  const { context } = loadMainScript({ extraById: { "map-countries-list": list } });
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, "../../static/scripts/stats.js"), "utf8"), context);
+  context.renderMapCountriesList(Array.from({ length: 10 }, (_, i) => ({ name: "c" + i, value: i + 1 })), {});
+  assert.equal(list.children.length, 9);
+  assert.equal(list.children[0].children[1].textContent, "10");
+  assert.equal(list.children[8].tagName, "DETAILS");
+  assert.equal(list.children[8].children.length, 3);
+  context.renderMapCountriesList([], {});
+  assert.equal(list.children.length, 1);
+  assert.match(list.children[0].textContent, /No country visits/);
+});
+
+function renderView(name, data) {
+  const hbs = require("hbs").create();
+  hbs.registerHelper("ifEquals", function (a, b, options) {
+    return a === b ? options.fn(this) : options.inverse(this);
+  });
+  hbs.registerHelper("json", value => JSON.stringify(value));
+  const source = file => fs.readFileSync(path.join(__dirname, "../views", file + ".hbs"), "utf8");
+  for (const icon of ["shield", "cog", "moon", "sun", "link", "copy", "eye", "eye_off", "login", "spinner", "key", "check", "zap", "trash"]) {
+    hbs.registerPartial("icons/" + icon, source("partials/icons/" + icon));
+  }
+  hbs.registerPartial("header", source("partials/header"));
+  hbs.registerPartial("footer", source("partials/footer"));
+  hbs.registerPartial("password_toggle", source("partials/password_toggle"));
+  return hbs.compile(source(name))(data);
+}
+
+test("header marks only the current route and footer identifies the terms page", () => {
+  const header = renderView("partials/header", { user: {}, isAdmin: true, current_path: "/settings" });
+  assert.match(header, /href="\/settings" aria-current="page"/);
+  assert.equal(header.match(/aria-current/g).length, 1);
+  const footer = renderView("partials/footer", { report_email: true, current_path: "/terms" });
+  assert.match(footer, /href="\/terms" aria-current="page"/);
+  assert.equal(footer.match(/aria-current/g).length, 1);
+});
+
+test("destination links require the HTTP flag in both URL information and statistics", () => {
+  for (const view of ["url_info", "partials/stats"]) {
+    const render = (target, is_http_target) => {
+      const data = { target, is_http_target };
+      return renderView(view, view === "url_info" ? data : { link: data });
+    };
+    const plain = render("custom:example<test>", false);
+    assert.match(plain, /custom:example&lt;test&gt;/);
+    assert.doesNotMatch(plain, /href="custom:/);
+    assert.match(render("https://example.org", true), /href="https:\/\/example.org" target="_blank" rel="noopener noreferrer"/);
+  }
+});
+
+test("shared link editor keeps the visibility toggle scoped and drops preserved passwords after saving", () => {
+  const data = { id: "abc", password: "never-render-this" };
+  const fields = renderView("partials/links/edit_fields", data);
+  assert.doesNotMatch(fields, /never-render-this/);
+  assert.match(fields, /id="edit-password-abc"[^>]+hx-preserve="true"/);
+  assert.match(fields, /type="button" class="password-toggle" data-action="toggle-password"/);
+  const saved = renderView("partials/links/edit_fields", { ...data, success: true });
+  assert.doesNotMatch(saved, /id="edit-password-abc"[^>]+hx-preserve/);
+  const input = createElement({ tagName: "input", type: "password" });
+  const button = createElement({ tagName: "button", dataset: { action: "toggle-password" } });
+  createElement({ tagName: "div", classes: ["password-input-wrapper"], children: [input, button] });
+  const env = loadMainScript();
+  for (const click of env.listeners.document.click) click({ target: button });
+  assert.equal(input.type, "text");
+  assert.equal(button.getAttribute("aria-pressed"), "true");
+});
+
+test("locals.config normalizes current_path to lowercase without trailing slash for aria-current", () => {
+  const mod = { exports: {} };
+  const source = fs.readFileSync(path.resolve(__dirname, "../handlers/locals.handler.js"), "utf8");
+  const fakeRequire = (id) => {
+    if (id === "../../package.json") return { version: "0.0.0" };
+    if (id === "../queries") return {};
+    if (id === "../env") return {};
+    if (id === "../utils") {
+      return {
+        DEFAULT_HOST: "localhost:3000",
+        DEFAULT_DOMAIN_CLEAN: "localhost:3000",
+        getSiteURL: () => "https://localhost:3000",
+        getRequestHost: () => ({ host: "localhost:3000" }),
+        getCustomCSSFileNames: () => [],
+      };
+    }
+    throw new Error("Unexpected require: " + id);
+  };
+  vm.runInNewContext(source, { module: mod, exports: mod.exports, require: fakeRequire });
+
+  for (const [reqPath, expected] of [
+    ["/Settings/", "/settings"],
+    ["/ADMIN", "/admin"],
+    ["/Terms", "/terms"],
+    ["/", "/"],
+    ["", "/"],
+  ]) {
+    const res = { locals: {} };
+    let nextCalled = false;
+    mod.exports.config({ path: reqPath }, res, () => { nextCalled = true; });
+    assert.equal(nextCalled, true);
+    assert.equal(res.locals.current_path, expected);
+  }
+});
+
+test("login form omits empty .auth-links divider when mail and signup are disabled", () => {
+  const privateLogin = renderView("partials/auth/form", {
+    disallow_login_form: false,
+    mail_enabled: false,
+    disallow_registration: true,
+  });
+  assert.doesNotMatch(privateLogin, /class="auth-links"/);
+
+  const resetOnly = renderView("partials/auth/form", {
+    disallow_login_form: false,
+    mail_enabled: true,
+    disallow_registration: true,
+  });
+  assert.match(resetOnly, /class="auth-links"/);
+  assert.match(resetOnly, /href="\/reset-password"/);
+
+  const signupOnly = renderView("partials/auth/form", {
+    disallow_login_form: false,
+    mail_enabled: false,
+    disallow_registration: false,
+  });
+  assert.match(signupOnly, /class="auth-links"/);
+  assert.match(signupOnly, /href="\/signup"/);
+});
+
+test("settings API key states, DNS tooltips, and edit field hint ordering stay consistent", () => {
+  const activeKey = renderView("partials/settings/apikey", { user: { apikey: true } });
+  assert.match(activeKey, /class="key-state key-state--active">Active</);
+  const inactiveKey = renderView("partials/settings/apikey", { user: { apikey: false } });
+  assert.match(inactiveKey, /class="key-state key-state--inactive">No key</);
+
+  const domainIndex = fs.readFileSync(path.resolve(__dirname, "../views/partials/settings/domain/index.hbs"), "utf8");
+  assert.match(domainIndex, /data-tooltip="Copy IP address"/);
+  assert.match(domainIndex, /data-tooltip="Copy CNAME"/);
+
+  const fields = renderView("partials/links/edit_fields", { id: "row1" });
+  const wrapperIdx = fields.indexOf('class="password-input-wrapper"');
+  const hintIdx = fields.indexOf('id="edit-password-hint-row1"');
+  assert.ok(wrapperIdx !== -1 && hintIdx > wrapperIdx, "password hint should follow .password-input-wrapper in DOM order");
+});
+
+test("styles scope form request SVG hiding, avoid double composite focus rings, and keep filter options opaque", () => {
+  const css = fs.readFileSync(path.resolve(__dirname, "../../static/css/styles.css"), "utf8");
+  assert.match(css, /form#change-password\.htmx-request button\[type="submit"\] svg/);
+  assert.match(css, /#protected form\.htmx-request button\[type="submit"\] svg/);
+  assert.doesNotMatch(css, /form#change-password\.htmx-request svg\s*\{/);
+  assert.doesNotMatch(css, /#protected form\.htmx-request svg\s*\{/);
+
+  assert.match(css, /:is\(a, button, input:not\(#target\):not\(#customurl\), select, textarea, summary, \[tabindex="0"\]\):focus-visible,\s*\.shortener form \.target-bar:has\(input#target:focus-visible\),\s*\.slug-input-wrapper:has\(input:focus-visible\)/);
+  assert.match(css, /\.table-toolbar search select option\s*\{[^}]*background-color:\s*var\(--surface-elevated\);[^}]*color:\s*var\(--text-color\);/s);
+});
+
+test("stats.js handles missing matchMedia, sets per-chart reduced motion, resizes on period switch, and guards missing referrer names", () => {
+  const makeCanvas = (dataset) => {
+    const c = createElement({ tagName: "canvas", dataset });
+    c.getContext = () => ({
+      createLinearGradient() {
+        return { addColorStop() {} };
+      },
+    });
+    return c;
+  };
+  const visitsCanvas = makeCanvas({ day: JSON.stringify([1, 2]), week: JSON.stringify([0, 3]) });
+  const refCanvas = makeCanvas({ day: JSON.stringify([{ value: 4 }]), week: JSON.stringify([{ name: "site[dot]org", value: 5 }]) });
+  const browsersCanvas = makeCanvas({ day: JSON.stringify([{ name: "chrome", value: 2 }]), week: "[]" });
+  const osCanvas = makeCanvas({ day: JSON.stringify([{ name: "linux", value: 2 }]), week: "[]" });
+
+  const makeBox = (canvas) => {
+    const box = createElement({ tagName: "div", children: [canvas] });
+    box.after = (panel) => {
+      box.nextElementSibling = panel;
+      panel.replaceWith = box.after;
+    };
+    return box;
+  };
+  const visitsBox = makeBox(visitsCanvas);
+  const refBox = makeBox(refCanvas);
+  makeBox(browsersCanvas);
+  makeBox(osCanvas);
+
+  const env = loadMainScript();
+  env.doc.documentElement = createElement({ tagName: "html" });
+  env.doc.querySelector = (sel) => {
+    if (sel === "canvas.visits") return visitsCanvas;
+    if (sel === "canvas.referrers") return refCanvas;
+    if (sel === "canvas.browsers") return browsersCanvas;
+    if (sel === "canvas.os") return osCanvas;
+    return null;
+  };
+  env.doc.querySelectorAll = (sel) => {
+    if (sel === "#stats .stats-period [data-period]" || sel === "#stats .stats-nav .nav") return [];
+    return [];
+  };
+
+  const createdCharts = [];
+  const callLog = [];
+  function MockChart(canvas, config) {
+    this.canvas = canvas;
+    this.config = config;
+    this.data = config.data;
+    this.options = config.options;
+    this.resize = () => callLog.push({ canvas: canvas.dataset ? "chart" : "", op: "resize" });
+    this.update = (mode) => callLog.push({ canvas: canvas.dataset ? "chart" : "", op: "update:" + mode });
+    this.destroy = () => {};
+    createdCharts.push(this);
+  }
+  MockChart.defaults = { font: {} };
+  env.context.Chart = MockChart;
+
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, "../../static/scripts/stats.js"), "utf8"), env.context);
+
+  // 1. Works without window.matchMedia and handles missing referrer name in renderChartDetails
+  env.context.createCharts();
+  assert.equal(createdCharts.length, 4);
+  assert.equal(visitsBox.hidden, false);
+  assert.deepEqual(refBox.nextElementSibling.children[1].children.map(el => el.textContent), ["", "4"]);
+
+  // 2. Reduced motion sets animation: false per chart without mutating Chart.defaults.animation
+  env.context.window.matchMedia = () => ({ matches: true });
+  createdCharts.length = 0;
+  env.context.createCharts();
+  assert.equal(MockChart.defaults.animation, undefined);
+  assert.ok(createdCharts.every(c => c.options.animation === false));
+
+  // 3. updateChartsPeriod resizes before updating
+  callLog.length = 0;
+  env.context.updateChartsPeriod("week");
+  assert.equal(callLog.length, 8);
+  for (let i = 0; i < callLog.length; i += 2) {
+    assert.equal(callLog[i].op, "resize");
+    assert.equal(callLog[i + 1].op, "update:none");
+  }
+});

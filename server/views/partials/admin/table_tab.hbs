@@ -1,5 +1,5 @@
 <div class="table-category">
-  <div class="category-total">
+  <div class="category-total" role="status" aria-atomic="true">
     <p id="category-total">
       Total {{title}}: <b>{{#if total includeZero=true}}{{total_formatted}}{{else}}-{{/if}}</b>
     </p>
@@ -11,6 +11,7 @@
         id="tab-links"
         role="tab"
         aria-selected="{{#ifEquals title 'links'}}true{{else}}false{{/ifEquals}}"
+        tabindex="{{#ifEquals title 'links'}}0{{else}}-1{{/ifEquals}}"
         hx-get="/api/links/admin"
         hx-target="closest .table-card"
         hx-swap="outerHTML"
@@ -30,6 +31,7 @@
         id="tab-users"
         role="tab"
         aria-selected="{{#ifEquals title 'users'}}true{{else}}false{{/ifEquals}}"
+        tabindex="{{#ifEquals title 'users'}}0{{else}}-1{{/ifEquals}}"
         hx-get="/api/users/admin"
         hx-target="closest .table-card"
         hx-swap="outerHTML"
@@ -49,6 +51,7 @@
         id="tab-domains"
         role="tab"
         aria-selected="{{#ifEquals title 'domains'}}true{{else}}false{{/ifEquals}}"
+        tabindex="{{#ifEquals title 'domains'}}0{{else}}-1{{/ifEquals}}"
         hx-get="/api/domains/admin"
         hx-target="closest .table-card"
         hx-swap="outerHTML"

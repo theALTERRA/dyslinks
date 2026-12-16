@@ -3,6 +3,8 @@
   {{> shortener}}
   {{#if user}}
     {{> links/table}}
+  {{else}}
+    {{> links/dialog/frame}}
   {{/if}}
 </main>
 {{> footer}}

@@ -2,7 +2,7 @@
   <h2>
     Change email
   </h2>
-  <p>Enter your password and a new email address to change your email address.</p>
+  <p>We’ll send a verification link to the new address.</p>
   <form
     id="change-email"
     hx-post="/api/auth/change-email"
@@ -13,16 +13,19 @@
     <div class="inputs">
       <div class="field {{#if errors.password}}error{{/if}}">
         <label for="password-for-change-email">Password:</label>
-        <input
-          id="password-for-change-email"
-          name="password"
-          type="password"
-          autocomplete="current-password"
-          placeholder="Password..."
-          required
-          hx-preserve="true"
-          {{#if errors.password}}aria-invalid="true" aria-describedby="change-email-password-error"{{/if}}
-        />
+        <div class="password-input-wrapper">
+          <input
+            id="password-for-change-email"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            placeholder="Password..."
+            required
+            hx-preserve="true"
+            {{#if errors.password}}aria-invalid="true" aria-describedby="change-email-password-error"{{/if}}
+          />
+          {{> password_toggle}}
+        </div>
         {{#if errors.password}}<p id="change-email-password-error" class="error" role="alert">{{errors.password}}</p>{{/if}}
       </div>
       <div class="field {{#if errors.email}}error{{/if}}">
@@ -44,7 +47,7 @@
     <button type="submit" class="primary">
       <span>{{> icons/reload}}</span>
       <span>{{> icons/spinner}}</span>
-      Update
+      Update email
     </button>
     {{#if error}}
       {{#unless errors}}

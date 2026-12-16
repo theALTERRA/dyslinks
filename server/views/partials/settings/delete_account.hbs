@@ -1,8 +1,8 @@
 <section id="delete-account-wrapper">
   <h2>
-    Delete account
+    {{> icons/trash}} Delete account
   </h2>
-  <p>Delete your account from {{default_domain}}.</p>
+  <p>Enter your password to permanently delete your account from {{default_domain}}. This cannot be undone.</p>
   <form
     id="delete-account"
     hx-post="/api/users/delete"
@@ -17,23 +17,26 @@
       <div class="inputs">
         <div class="field {{#if errors.password}}error{{/if}}">
           <label for="password-for-delete-account">Password:</label>
-          <input
-            id="password-for-delete-account"
-            name="password"
-            type="password"
-            autocomplete="current-password"
-            placeholder="Password..."
-            required
-            hx-preserve="true"
-            {{#if errors.password}}aria-invalid="true" aria-describedby="delete-account-password-error"{{/if}}
-          />
+          <div class="password-input-wrapper">
+            <input
+              id="password-for-delete-account"
+              name="password"
+              type="password"
+              autocomplete="current-password"
+              placeholder="Password..."
+              required
+              hx-preserve="true"
+              {{#if errors.password}}aria-invalid="true" aria-describedby="delete-account-password-error"{{/if}}
+            />
+            {{> password_toggle}}
+          </div>
           {{#if errors.password}}<p id="delete-account-password-error" class="error" role="alert">{{errors.password}}</p>{{/if}}
         </div>
       </div>
       <button type="submit" class="danger">
         <span>{{> icons/trash}}</span>
         <span>{{> icons/spinner}}</span>
-        Delete
+        Delete account
       </button>
       {{#if error}}
         {{#unless errors}}

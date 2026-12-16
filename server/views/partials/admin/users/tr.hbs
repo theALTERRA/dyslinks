@@ -33,16 +33,16 @@
   </td>
   <td class="users-verified" data-label="Verified">
     {{#if verified}}
-      <span class="status green">VERIFIED</span>
+      <span class="status green">Verified</span>
     {{else}}
-      <span class="status gray">NOT VERIFIED</span>
+      <span class="status gray">Unverified</span>
     {{/if}}
   </td>
   <td class="users-role" data-label="Role">
     {{#ifEquals role "ADMIN"}}
-      <span class="status red">ADMIN</span>
+      <span class="status admin-role">Admin</span>
     {{else}}
-      <span class="status gray">USER</span>
+      <span class="status gray">User</span>
     {{/ifEquals}}
   </td>
   <td class="users-links-count" data-label="Total links">

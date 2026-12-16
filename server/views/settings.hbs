@@ -1,29 +1,20 @@
 {{> header}}
 <main id="main-content" class="page-main" tabindex="-1">
   <section id="settings" class="section-container">
-    <h1 class="settings-welcome">
-      Welcome, <span>{{user.email}}</span>
-    </h1>
-    <hr />
+    <h1 class="settings-welcome">Account settings <span>{{user.email}}</span></h1>
     {{#if can_use_custom_domains}}
-      {{> settings/domain/index}}
-      <hr />
-    {{/if}}
-    {{#if can_use_custom_domains}}
+      <section aria-labelledby="custom-domains-heading">
+        {{> settings/domain/index}}
+      </section>
       {{> settings/domain/default_domain}}
-      <hr />
     {{else if shortener_domains.length}}
       {{> settings/domain/default_domain}}
-      <hr />
     {{/if}}
     {{> settings/apikey}}
     {{> settings/apikey_dialog}}
-    <hr />
     {{> settings/change_password}}
-    <hr />
     {{#if mail_enabled}}
       {{> settings/change_email}}
-      <hr />
     {{/if}}
     {{> settings/delete_account}}
   </section>

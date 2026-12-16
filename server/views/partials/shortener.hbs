@@ -1,28 +1,25 @@
 <section id="shortener-section" class="shortener" aria-label="URL shortener">
   <div id="shorturl">
     {{#if link}}
-      <div class="clipboard">
-        <button
-          type="button"
-          aria-label="Copy short link"
-          data-action="copy-link"
-          data-url="{{url}}"
-        >
-          {{> icons/copy}}
-        </button>
-        {{> icons/check}}
-      </div>
-      <h1>
-        <button
-          type="button"
-          class="link-copy-btn"
-          data-action="copy-link"
-          data-url="{{url}}"
-          aria-label="Copy {{link}}"
-        >
+      <h1 tabindex="-1" id="short-link-ready">{{> icons/check_circle}} Your short link is ready</h1>
+      <div class="result-link">
+        <button type="button" class="link-copy-btn" data-action="copy-link" data-url="{{url}}" aria-label="Copy {{link}}">
           {{link}}
         </button>
-      </h1>
+        <div class="clipboard">
+          <button type="button" aria-label="Copy short link" data-action="copy-link" data-url="{{url}}">
+            {{> icons/copy}}
+          </button>
+          {{> icons/check}}
+        </div>
+      </div>
+      <div class="result-actions">
+        <a class="button" href="{{url}}" target="_blank" rel="noopener noreferrer">{{> icons/link}} Open link</a>
+        <button type="button" data-action="open-qrcode" data-dialog="link-dialog" data-url="{{url}}" aria-haspopup="dialog">
+          {{> icons/qrcode}} QR code
+        </button>
+        <button type="button" class="link" data-action="focus-shortener">Shorten another</button>
+      </div>
     {{/if}}
     {{#unless link}}
       <h1>Cut your links <span>shorter</span>.</h1>

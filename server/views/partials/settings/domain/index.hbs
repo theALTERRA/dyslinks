@@ -1,34 +1,25 @@
-<h2 id="custom-domains-heading">
-  Custom domain
-</h2>
-<p>
-  You can set a custom domain for your short URLs, so instead of
-  <b>{{default_domain}}/shorturl</b> you can have
-  <b>yoursite.com/shorturl.</b>
-</p>
-
-{{#if server_cname_address}}
-  <p>
-    Point your domain's A record to
+<h2 id="custom-domains-heading">Custom domains</h2>
+<p>Set up DNS with your provider, then add the domain below.</p>
+<div class="dns-records">
+  <div>
+    <strong>A</strong>
     {{#if server_ip_address}}
-      <b>{{server_ip_address}}</b>
+      <code>{{server_ip_address}}</code>
+      <button type="button" data-action="copy-link" data-url="{{server_ip_address}}" data-toast-message="IP address copied" data-tooltip="Copy IP address" aria-label="Copy IP address">{{> icons/copy}}</button>
     {{else}}
-      our <b>IP address</b>
-    {{/if}} or your subdomain's CNAME record to
-    <b>{{server_cname_address}}</b>. If you're using <b>Cloudflare</b>,
-    make sure to use <b>DNS only</b> mode for your subdomain.
-  </p>
-  <p>Then, add the domain via the form below:</p>
-{{else}}
-  <p>
-    Point your domain's A record to
-    {{#if server_ip_address}}
-      <b>{{server_ip_address}}</b>
-    {{else}}
-      our <b>IP address</b>
+      <span>Ask the site administrator for the server IP address.</span>
     {{/if}}
-    then add the domain via the form below:
-  </p>
+  </div>
+  {{#if server_cname_address}}
+    <div>
+      <strong>CNAME</strong>
+      <code>{{server_cname_address}}</code>
+      <button type="button" data-action="copy-link" data-url="{{server_cname_address}}" data-toast-message="CNAME copied" data-tooltip="Copy CNAME" aria-label="Copy CNAME">{{> icons/copy}}</button>
+    </div>
+  {{/if}}
+</div>
+{{#if server_cname_address}}
+  <p>Use an A record for your root domain or a CNAME for a subdomain. On Cloudflare, select <b>DNS only</b>.</p>
 {{/if}}
 
 <div class="table-scroll table-scroll--compact" tabindex="0" role="region" aria-labelledby="custom-domains-heading">

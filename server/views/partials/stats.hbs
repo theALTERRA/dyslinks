@@ -9,18 +9,24 @@
   </div>
 {{else}}
   <div class="stats-info">
-    <h1>
-      Stats for:
-      <a href="{{link.link.url}}" target="_blank" rel="noopener noreferrer">
-        {{link.link.link}}
-      </a>
-    </h1>
-    <p>{{link.target}}</p>
+    <div>
+      <h1>Link statistics</h1>
+      <a class="stats-short-link" href="{{link.link.url}}" target="_blank" rel="noopener noreferrer">{{link.link.link}}</a>
+      <p>
+        Destination
+        {{#if link.is_http_target}}
+          <a href="{{link.target}}" target="_blank" rel="noopener noreferrer">{{link.target}}</a>
+        {{else}}
+          <bdi>{{link.target}}</bdi>
+        {{/if}}
+      </p>
+    </div>
+    <button type="button" data-action="copy-link" data-url="{{link.link.url}}">{{> icons/copy}} Copy short link</button>
   </div>
   <div id="stats">
     <div class="stats-head">
       <p>
-        Total views: <span class="total-number">{{link.visit_count}}</span>
+        Total views <span class="total-number">{{link.visit_count}}</span>
       </p>
       <nav class="stats-nav" aria-label="Time period">
         <button type="button" class="nav" data-period="year" data-action="stats-period" aria-pressed="false">Year</button>
@@ -31,23 +37,26 @@
     </div>
 
     <div class="stats-period">
-      <h2 data-period="day"><span class="total-in-period">{{stats.lastDay.total}}</span> tracked visits in the last day</h2>
-      <h2 class="hidden" data-period="week"><span class="total-in-period">{{stats.lastWeek.total}}</span> tracked visits in the last week</h2>
-      <h2 class="hidden" data-period="month"><span class="total-in-period">{{stats.lastMonth.total}}</span> tracked visits in the last month</h2>
-      <h2 class="hidden" data-period="year"><span class="total-in-period">{{stats.lastYear.total}}</span> tracked visits in the last year</h2>
-      <p class="last-update">Last update at <span class="last-update-value" data-date="{{stats.updatedAt}}"></span>.</p>
-      <div class="chart-box chart-box--visits">
-        <canvas
-          class="visits"
-          data-day="{{json stats.lastDay.views}}"
-          data-week="{{json stats.lastWeek.views}}"
-          data-month="{{json stats.lastMonth.views}}"
-          data-year="{{json stats.lastYear.views}}"
-          aria-label="Visits over the last day"
-          role="img"
-        ></canvas>
+      <div class="visits-card">
+        <div class="stats-summary" role="status" aria-atomic="true">
+          <h2 data-period="day"><span class="total-in-period">{{stats.lastDay.total}}</span> tracked visits in the last day</h2>
+          <h2 class="hidden" data-period="week"><span class="total-in-period">{{stats.lastWeek.total}}</span> tracked visits in the last week</h2>
+          <h2 class="hidden" data-period="month"><span class="total-in-period">{{stats.lastMonth.total}}</span> tracked visits in the last month</h2>
+          <h2 class="hidden" data-period="year"><span class="total-in-period">{{stats.lastYear.total}}</span> tracked visits in the last year</h2>
+        </div>
+        {{#if stats.updatedAt}}<p class="last-update">Updated at <time class="last-update-value" datetime="{{stats.updatedAt}}" data-date="{{stats.updatedAt}}"></time></p>{{/if}}
+        <div class="chart-box chart-box--visits">
+          <canvas
+            class="visits"
+            data-day="{{json stats.lastDay.views}}"
+            data-week="{{json stats.lastWeek.views}}"
+            data-month="{{json stats.lastMonth.views}}"
+            data-year="{{json stats.lastYear.views}}"
+            aria-label="Visits over the last day"
+            role="img"
+          ></canvas>
+        </div>
       </div>
-      <hr />
       <div class="stats-columns-wrapper">
         <div>
           <h2>Referrers</h2>
@@ -78,7 +87,6 @@
           </div>
         </div>
       </div>
-      <hr />
       <div class="stats-columns-wrapper">
         <div>
           <h2>Countries</h2>

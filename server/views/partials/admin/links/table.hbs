@@ -93,7 +93,7 @@
           class="table-input ban"
           data-action="reset-table-nav"
         >
-          <option value="">Banned...</option>
+          <option value="">All statuses</option>
           <option value="true" {{#ifEquals query.banned 'true'}}selected{{/ifEquals}}>Banned</option>
           <option value="false" {{#ifEquals query.banned 'false'}}selected{{/ifEquals}}>Not banned</option>
         </select>
@@ -104,7 +104,7 @@
           class="table-input anonymous"
           data-action="reset-table-nav"
         >
-          <option value="">Anonymous...</option>
+          <option value="">All owners</option>
           <option value="true" {{#ifEquals query.anonymous 'true'}}selected{{/ifEquals}}>Anonymous</option>
           <option value="false" {{#ifEquals query.anonymous 'false'}}selected{{/ifEquals}}>User</option>
         </select>
@@ -115,7 +115,7 @@
           class="table-input has_domain"
           data-action="reset-table-nav"
         >
-          <option value="">Domain...</option>
+          <option value="">Any domain</option>
           <option value="true" {{#ifEquals query.has_domain 'true'}}selected{{/ifEquals}}>With domain</option>
           <option value="false" {{#ifEquals query.has_domain 'false'}}selected{{/ifEquals}}>No domain</option>
         </select>
@@ -123,9 +123,10 @@
         <input id="limit" name="limit" type="hidden" value="10" />
         <input id="skip" name="skip" type="hidden" value="0" />
       </div>
+      <button type="button" class="link reset-filters" data-action="clear-all-filters">Clear filters</button>
     </search>
   </div>
-  <div class="table-scroll" tabindex="0" role="region" aria-labelledby="admin-table-title">
+  <div class="table-scroll" tabindex="0" role="tabpanel" aria-labelledby="tab-links">
     <table class="data-table data-table--admin-links">
       <caption class="visually-hidden">Recent shortened links</caption>
       {{> admin/links/thead}}

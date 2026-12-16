@@ -18,6 +18,10 @@ let mapLoadPromise = null;
 
 const CHART_FONT_FAMILY = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
 
+function prefersReducedMotion() {
+  return Boolean(typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+}
+
 function getChartTheme() {
   const isDark = document.documentElement.getAttribute("data-theme") === "dark";
   return {
@@ -163,6 +167,7 @@ function createViewsChart(period, theme) {
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      ...(prefersReducedMotion() ? { animation: false } : {}),
       plugins: {
         legend: {
           display: false,
@@ -224,6 +229,7 @@ function createHorizontalBarChart(key, selector, labelFormatter, period, theme) 
       indexAxis: "y",
       responsive: true,
       maintainAspectRatio: false,
+      ...(prefersReducedMotion() ? { animation: false } : {}),
       plugins: {
         legend: {
           display: false,
@@ -260,33 +266,19 @@ function createHorizontalBarChart(key, selector, labelFormatter, period, theme) 
 
 function buildReferrersChartState(rawData, theme) {
   const data = Array.isArray(rawData) ? rawData.slice() : [];
-  let max = data.toSorted(function (a, b) { return b.value - a.value; })[0];
-
-  let tooltipEnabled = true;
-  let hoverBackgroundColor = `rgba(${theme.accentRgb}, 0.95)`;
-  let hoverBorderWidth = 2;
-  let borderColor = `rgba(${theme.accentRgb}, 0.9)`;
-  if (data.length === 0) {
-    data.push({ name: "No views", value: 1 });
-    max = { value: 1000 };
-    tooltipEnabled = false;
-    hoverBackgroundColor = `rgba(${theme.accentRgb}, 0.14)`;
-    hoverBorderWidth = 1;
-    borderColor = `rgba(${theme.accentRgb}, 0.25)`;
-  }
-
-  const maxVal = max && max.value > 0 ? max.value : 1;
+  const maxVal = data.reduce((max, item) => Math.max(max, Number(item && item.value) || 0), 1);
 
   return {
-    labels: data.map(function (d) { return d.name.replace(/\[dot\]/g, "."); }),
-    values: data.map(function (d) { return d.value; }),
+    labels: data.map(function (d) { return String((d && d.name) || "").replace(/\[dot\]/g, "."); }),
+    values: data.map(function (d) { return Number(d && d.value) || 0; }),
     backgroundColor: data.map(function (d) {
-      return `rgba(${theme.accentRgb}, ${Math.max((d.value / maxVal) - 0.15, 0.14).toFixed(2)})`;
+      const val = Number(d && d.value) || 0;
+      return `rgba(${theme.accentRgb}, ${Math.max((val / maxVal) - 0.15, 0.14).toFixed(2)})`;
     }),
-    borderColor,
-    hoverBackgroundColor,
-    hoverBorderWidth,
-    tooltipEnabled,
+    borderColor: `rgba(${theme.accentRgb}, 0.9)`,
+    hoverBackgroundColor: `rgba(${theme.accentRgb}, 0.95)`,
+    hoverBorderWidth: 2,
+    tooltipEnabled: data.length > 0,
   };
 }
 
@@ -314,6 +306,7 @@ function createReferrersChart(period, theme) {
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      ...(prefersReducedMotion() ? { animation: false } : {}),
       cutout: "62%",
       plugins: {
         legend: {
@@ -341,6 +334,7 @@ function updateChartsPeriod(period) {
     chart.data.datasets[0].data = parsePeriodDataset(chart.canvas, period);
     chart.options.scales.x.ticks.maxTicksLimit = getVisitsMaxTicksLimitX(period);
     chart.canvas.setAttribute("aria-label", `Visits over the last ${period}`);
+    if (typeof chart.resize === "function") chart.resize();
     chart.update("none");
   }
 
@@ -355,6 +349,7 @@ function updateChartsPeriod(period) {
     ds.hoverBackgroundColor = state.hoverBackgroundColor;
     ds.hoverBorderWidth = state.hoverBorderWidth;
     chart.options.plugins.tooltip = getTooltipOptions(theme, state.tooltipEnabled);
+    if (typeof chart.resize === "function") chart.resize();
     chart.update("none");
   }
 
@@ -369,6 +364,7 @@ function updateChartsPeriod(period) {
     const raw = parsePeriodDataset(chart.canvas, period);
     chart.data.labels = raw.map(function (d) { return formatter(d.name); });
     chart.data.datasets[0].data = raw.map(function (d) { return d.value; });
+    if (typeof chart.resize === "function") chart.resize();
     chart.update("none");
   }
 }
@@ -420,7 +416,47 @@ function updateChartsTheme() {
   }
 }
 
-// change stats period for showing charts and data
+// A keyboard-readable equivalent of the hover tooltips, also usable without Chart.js.
+function renderChartDetails(period) {
+  const labels = createViewsChartLabel(period);
+  const charts = [
+    ["visits", "Visits", (_, index) => labels[index] ?? String(index + 1)],
+    ["referrers", "Referrers", name => String(name || "").replace(/\[dot\]/g, ".")],
+    ["browsers", "Browsers", beautifyBrowserName],
+    ["os", "Operating systems", beautifyOsName],
+  ];
+  for (const [key, title, format] of charts) {
+    const canvas = document.querySelector("canvas." + key);
+    if (!canvas) continue;
+    const box = canvas.parentElement;
+    const data = parsePeriodDataset(canvas, period);
+    const values = data.map(item => Number(key === "visits" ? item : item && item.value) || 0);
+    const hasData = values.some(value => value > 0);
+    box.hidden = !hasData || !dyslinksCharts[key];
+    const previous = box.nextElementSibling;
+    const panel = document.createElement(hasData ? "details" : "p");
+    panel.className = "chart-details";
+    if (hasData) {
+      panel.open = box.hidden || Boolean(previous?.open);
+      const summary = document.createElement("summary");
+      summary.textContent = title + " by " + (key === "visits" ? "time" : "count");
+      const list = document.createElement("dl");
+      data.forEach((item, index) => {
+        const label = document.createElement("dt");
+        label.textContent = format(item && item.name, index);
+        const value = document.createElement("dd");
+        value.textContent = String(values[index]);
+        list.append(label, value);
+      });
+      panel.append(summary, list);
+    } else {
+      panel.textContent = key === "visits" ? "No tracked visits in this period." : "No data for this period.";
+    }
+    if (previous?.classList.contains("chart-details")) previous.replaceWith(panel);
+    else box.after(panel);
+  }
+}
+
 function changeStatsPeriod(event) {
   const btn = event.currentTarget || (event.target.closest ? event.target.closest("button[data-period]") : event.target);
   const period = btn && btn.dataset ? btn.dataset.period : null;
@@ -443,6 +479,7 @@ function changeStatsPeriod(event) {
     el.classList.toggle("hidden", el.dataset.period !== period);
   });
 
+  renderChartDetails(period);
   updateChartsPeriod(period);
   ensureMapLoadedAndFeed(period);
 }
@@ -464,7 +501,7 @@ function renderMapCountriesList(entries, nameById) {
     return;
   }
 
-  const pills = nonZero.slice(0, 8).map(function (item) {
+  const pills = nonZero.map(function (item) {
     const code = String(item.name || "").toLowerCase();
     const label = code === "unknown"
       ? "Unknown"
@@ -485,7 +522,14 @@ function renderMapCountriesList(entries, nameById) {
     return pill;
   });
 
-  container.replaceChildren(...pills);
+  container.replaceChildren(...pills.slice(0, 8));
+  if (pills.length > 8) {
+    const more = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "More countries (" + (pills.length - 8) + ")";
+    more.append(summary, ...pills.slice(8));
+    container.append(more);
+  }
 }
 
 // fetch and parse world map SVG paths once, caching parsed nodes in memory
@@ -541,6 +585,11 @@ function attachMapListeners(map) {
 function ensureMapLoadedAndFeed(period) {
   const map = document.querySelector("svg.map");
   if (!map) return;
+  if (!parsePeriodDataset(map, period).some(item => item.value > 0)) {
+    map.classList.add("hidden");
+    renderMapCountriesList([], {});
+    return;
+  }
   attachMapListeners(map);
   if (map.querySelector("path")) {
     feedMapData(period);
@@ -557,7 +606,6 @@ function feedMapData(period) {
   if (!map) return;
   attachMapListeners(map);
   const paths = map.querySelectorAll("path");
-  if (!paths || !paths.length) return;
 
   const raw = parsePeriodDataset(map, period || "day");
 
@@ -580,6 +628,7 @@ function feedMapData(period) {
     }
   }
 
+  map.classList.toggle("hidden", !maxMapped);
   const denom = maxMapped > 0 ? maxMapped : 1;
 
   for (let i = 0; i < paths.length; ++i) {
@@ -738,25 +787,25 @@ function destroyCharts() {
 
 // create stats charts
 function createCharts() {
+  const activeBtn = document.querySelector("#stats .stats-nav button[aria-pressed='true']")
+    || document.querySelector("#stats .stats-nav button.active");
+  currentStatsPeriod = activeBtn && activeBtn.dataset && activeBtn.dataset.period ? activeBtn.dataset.period : "day";
+
+  ensureMapLoadedAndFeed(currentStatsPeriod);
+  destroyCharts();
   if (typeof Chart === "undefined") {
+    renderChartDetails(currentStatsPeriod);
     return;
   }
   if (Chart.defaults && Chart.defaults.font) {
     Chart.defaults.font.family = CHART_FONT_FAMILY;
   }
-
-  const activeBtn = document.querySelector("#stats .stats-nav button[aria-pressed='true']")
-    || document.querySelector("#stats .stats-nav button.active");
-  currentStatsPeriod = activeBtn && activeBtn.dataset && activeBtn.dataset.period ? activeBtn.dataset.period : "day";
-
   const theme = getChartTheme();
-
-  destroyCharts();
   createViewsChart(currentStatsPeriod, theme);
   createHorizontalBarChart("browsers", "canvas.browsers", beautifyBrowserName, currentStatsPeriod, theme);
   createReferrersChart(currentStatsPeriod, theme);
   createHorizontalBarChart("os", "canvas.os", beautifyOsName, currentStatsPeriod, theme);
-  ensureMapLoadedAndFeed(currentStatsPeriod);
+  renderChartDetails(currentStatsPeriod);
 }
 
 // re-theme existing charts in place when user toggles dark/light mode
@@ -788,7 +837,6 @@ document.addEventListener("htmx:afterSwap", function (evt) {
   if (evt.target && evt.target.id === "stats-section") {
     mapTooltipHoverOut();
     cachedMapTooltip = null;
-    if (typeof trimText === "function") trimText(".stats-info p", 80);
     if (typeof formatDateHour === "function") formatDateHour("#stats .last-update-value");
     createCharts();
   }
