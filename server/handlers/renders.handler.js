@@ -435,6 +435,7 @@ async function confirmDomainDeleteAdmin(req, res) {
     id: domain.id,
     address: domain.address,
     hasLink,
+    banned: !!domain.banned,
   });
 }
 

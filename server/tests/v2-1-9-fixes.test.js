@@ -759,6 +759,13 @@ test("8. Signup with MAIL_ENABLED=true does not leak SMTP failures and sends ver
       const server = await new Promise((r) => { const s = app.listen(0, "127.0.0.1", () => r(s)); });
       const url = "http://127.0.0.1:" + server.address().port;
       try {
+        const adm = await fetch(url + "/api/auth/create-admin", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({ email: "smtpadmin@example.com", password: "StrongPassword123!" }),
+        });
+        assert.equal(adm.status, 201);
+
         const s1 = await fetch(url + "/api/auth/signup", {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "application/json" },

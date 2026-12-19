@@ -163,6 +163,9 @@ async function enableOIDC() {
         // 1. Prefer immutable (issuer, sub) binding with exact-case verification
         const boundUser = await query.user.find({ oidc_issuer: issuerId, oidc_sub: sub });
         if (boundUser && boundUser.oidc_sub === sub && boundUser.oidc_issuer === issuerId) {
+          if (boundUser.banned) {
+            return done(null, false, new Error("Account is banned."));
+          }
           return done(null, boundUser);
         }
 
@@ -212,6 +215,10 @@ async function enableOIDC() {
 
         if (env.DISALLOW_REGISTRATION && !env.OIDC_ALLOW_REGISTRATION) {
           return done(null, false, new Error("Registration is disabled."));
+        }
+
+        if (!(await query.user.findAny())) {
+          return done(null, false, new Error("Initial admin setup is required."));
         }
 
         // 3. Provision new user bound to (issuer, sub)

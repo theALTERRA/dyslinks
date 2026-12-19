@@ -23,12 +23,18 @@ function authenticate(type, error, isStrict, redirect) {
     if (type === "oidc") {
       const ready = await passportConfig.ensureOidcReady();
       if (!ready) {
+        if (req.session) {
+          req.session = null;
+        }
         return next(new CustomError("OIDC authentication is unavailable.", 503));
       }
     }
 
     passport.authenticate(type, (err, user, info) => {
       if (type === "oidc" && (err || info instanceof Error || !user)) {
+        if (req.session) {
+          req.session = null;
+        }
         if (err) {
           console.error("OIDC authentication error:", err);
         }
@@ -383,6 +389,21 @@ function hasDifferentSessionCookie(req, userId) {
   }
 }
 
+function hasMatchingPreIncrementSessionCookie(req, userId, preIncrementTokenVersion) {
+  const existingToken = req.cookies?.token;
+  if (!existingToken) return false;
+  try {
+    const payload = JWT.verify(existingToken, env.JWT_SECRET, { algorithms: ["HS256"] });
+    return (
+      typeof payload?.sub === "number" &&
+      payload.sub === userId &&
+      (payload.ver ?? 0) === preIncrementTokenVersion
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function verifyConfirm(req, res) {
   const verificationToken = req.body.verification_token;
 
@@ -594,28 +615,32 @@ async function changeEmailRequest(req, res) {
     throw new CustomError(error, 401);
   }
   
-  const user = await query.user.find({ email });
-  
-  if (user) {
+  if (email === req.user.email) {
     const error = "Can't use this email address.";
     res.locals.errors = { email: error };
     throw new CustomError(error, 400);
   }
   
-  const updatedUser = await query.user.update(
-    { id: req.user.id },
-    {
-      change_email_address: email,
-      change_email_token: randomUUID(),
-      change_email_expires: utils.dateToUTC(addMinutes(new Date(), 30))
-    }
-  );
+  const existingUser = await query.user.find({ email });
   
-  if (updatedUser) {
-    await mail.changeEmail({ ...updatedUser, email });
+  if (!existingUser) {
+    const updatedUser = await query.user.update(
+      { id: req.user.id },
+      {
+        change_email_address: email,
+        change_email_token: randomUUID(),
+        change_email_expires: utils.dateToUTC(addMinutes(new Date(), 30))
+      }
+    );
+    
+    if (updatedUser) {
+      mail.changeEmail({ ...updatedUser, email }).catch((error) => {
+        console.error("Send change-email verification error:\n", error);
+      });
+    }
   }
 
-  const message = "A verification link has been sent to the requested email address."
+  const message = "If the email address is available, a verification link has been sent to it.";
   
   if (req.isHTML) {
     res.setHeader("HX-Trigger-After-Swap", "resetChangeEmailForm");
@@ -638,6 +663,7 @@ async function changeEmailConfirm(req, res) {
   });
 
   let user = null;
+  let sessionRefreshed = false;
   if (foundUser && foundUser.change_email_address) {
     const previousEmail = foundUser.email;
     const newEmail = foundUser.change_email_address;
@@ -673,12 +699,14 @@ async function changeEmailConfirm(req, res) {
           console.error("Send email-changed notice error:", err?.message || err);
         });
       }
-      if (!hasDifferentSessionCookie(req, user.id)) {
+      const preIncrementVersion = (user.token_version ?? 0) - 1;
+      if (hasMatchingPreIncrementSessionCookie(req, user.id, preIncrementVersion)) {
         const token = utils.signToken(user);
         utils.deleteCurrentToken(res);
         utils.setToken(res, token);
         req.cookies.token = token;
         req.user = { ...user, admin: utils.isAdmin(user) };
+        sessionRefreshed = true;
       }
     }
   }
@@ -689,6 +717,7 @@ async function changeEmailConfirm(req, res) {
       layout: "layout",
       title: "Verifying email",
       token_verified: !!user,
+      session_refreshed: sessionRefreshed,
     });
     return;
   }

@@ -42,6 +42,7 @@ router.get(
   locals.viewTemplate("login"),
   auth.featureAccess([env.OIDC_ENABLED]),
   auth.jwtLoosePage,
+  helpers.adminSetup,
   (req, res, next) => {
     if (req.user) {
       return res.redirect("/");
@@ -113,7 +114,7 @@ router.get(
 
 router.get(
   "/reset-password",
-  auth.featureAccessPage([env.MAIL_ENABLED]),
+  auth.featureAccessPage([env.MAIL_ENABLED, !env.DISALLOW_LOGIN_FORM]),
   auth.jwtLoosePage,
   locals.userBasic,
   renders.resetPassword
@@ -122,6 +123,7 @@ router.get(
 router.get(
   "/reset-password/:resetPasswordToken",
   noStore,
+  auth.featureAccessPage([!env.DISALLOW_LOGIN_FORM]),
   auth.jwtLoosePage,
   locals.userBasic,
   renders.resetPasswordSetNewPassword

@@ -274,6 +274,31 @@ async function find(match) {
   return link;
 }
 
+async function findReusable({ target, user_id, domain_id }) {
+  const nowUTC = utils.dateToUTC(new Date());
+  const query = knex("links")
+    .select(...selectable)
+    .leftJoin("domains", "links.domain_id", "domains.id")
+    .where("links.target", target)
+    .andWhere("links.user_id", user_id)
+    .andWhere("links.banned", false)
+    .andWhere(function () {
+      this.whereNull("links.expire_in").orWhere("links.expire_in", ">", nowUTC);
+    })
+    .andWhere(function () {
+      this.whereNull("links.max_clicks").orWhere("links.visit_count", "<", knex.ref("links.max_clicks"));
+    })
+    .orderBy("links.id", "desc");
+
+  if (domain_id === null || domain_id === undefined) {
+    query.whereNull("links.domain_id");
+  } else {
+    query.andWhere("links.domain_id", domain_id);
+  }
+
+  return query.first();
+}
+
 async function create(params) {
   let encryptedPassword = null;
   
@@ -488,6 +513,7 @@ module.exports = {
   claimClick,
   create,
   find,
+  findReusable,
   get,
   getAdmin,
   incrementVisit,

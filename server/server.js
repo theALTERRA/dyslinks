@@ -15,6 +15,7 @@ const links = require("./handlers/links.handler");
 const auth = require("./handlers/auth.handler");
 const routes = require("./routes");
 const queues = require("./queues");
+const query = require("./queries");
 const redis = require("./redis");
 const knex = require("./knex");
 const utils = require("./utils");
@@ -41,7 +42,6 @@ if (/^\d+$/.test(trustProxy) && trustProxy !== "0") {
 }
 
 const isLocalDefaultDomain = utils.IS_LOCAL_DEFAULT_DOMAIN;
-const defaultHostNormalized = utils.DEFAULT_HOST;
 
 const baseCspDirectives = {
   defaultSrc: ["'self'"],
@@ -77,11 +77,23 @@ const httpCustomDomainHelmet = helmet({
   referrerPolicy: { policy: "strict-origin-when-cross-origin" },
 });
 
-app.use((req, res, next) => {
+app.use(async (req, res, next) => {
   if (env.isProd && !isLocalDefaultDomain && !env.CUSTOM_DOMAIN_USE_HTTPS) {
-    const { host } = utils.getRequestHost(req, env.DEFAULT_DOMAIN);
-    if (host && host !== defaultHostNormalized) {
-      return httpCustomDomainHelmet(req, res, next);
+    const { host, hostname } = utils.getRequestHost(req, env.DEFAULT_DOMAIN);
+    if (
+      !utils.isDefaultRequestHost(host) &&
+      hostname &&
+      !/^\/api(?:\/v2)?\/health\/?$/i.test(req.path)
+    ) {
+      try {
+        const domain = await query.domain.find({ address: hostname });
+        req._customDomainLookup = { hostname, domain: domain || null };
+        if (domain) {
+          return httpCustomDomainHelmet(req, res, next);
+        }
+      } catch {
+        // Fail closed to defaultHelmet if domain lookup fails
+      }
     }
   }
   return defaultHelmet(req, res, next);

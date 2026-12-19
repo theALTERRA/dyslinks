@@ -144,7 +144,7 @@ function parseQuery(req, res, next) {
   next();
 };
 
-function verifyOrigin(req, res, next) {
+async function verifyOrigin(req, res, next) {
   const method = req.method.toUpperCase();
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
     return next();
@@ -174,15 +174,39 @@ function verifyOrigin(req, res, next) {
 
   const defaultDomain = env.DEFAULT_DOMAIN.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
   const defaultHost = utils.normalizeHostname(defaultDomain);
-  const { host: reqHost, forwardedHost } = utils.getRequestHost(req, defaultDomain);
-  const isCustomDomainRequest = Boolean(reqHost && reqHost !== defaultHost);
+  const { host: reqHost, hostname: reqHostname, forwardedHost } = utils.getRequestHost(req, defaultDomain);
+  const prodNonLocal = env.isProd && !utils.isLocalDomain(env.DEFAULT_DOMAIN);
+  const isDefaultHost = utils.isDefaultRequestHost(reqHost);
+
+  const isProtectedUnlockRoute =
+    method === "POST" &&
+    /^\/api(?:\/v2)?\/links\/[^/]+\/protected\/?(?:\?|$)/i.test(req.originalUrl || "");
+
+  let registeredCustomDomain = null;
+  if (!isDefaultHost && isProtectedUnlockRoute && reqHostname) {
+    if (req._customDomainLookup && req._customDomainLookup.hostname === reqHostname) {
+      registeredCustomDomain = req._customDomainLookup.domain;
+    } else {
+      registeredCustomDomain = (await query.domain.find({ address: reqHostname })) || null;
+      req._customDomainLookup = { hostname: reqHostname, domain: registeredCustomDomain };
+    }
+  }
+  const isVerifiedCustomDomain = Boolean(registeredCustomDomain && !registeredCustomDomain.banned);
+
   const allowedHosts = new Set(
-    [defaultDomain, forwardedHost, req.headers.host]
+    [defaultDomain]
       .filter(Boolean)
       .map(h => String(h).trim().toLowerCase())
       .filter(Boolean)
   );
-  const prodNonLocal = env.isProd && !utils.isLocalDomain(env.DEFAULT_DOMAIN);
+
+  const effectiveRawHost = forwardedHost || req.headers.host;
+  if (effectiveRawHost && (isDefaultHost || isVerifiedCustomDomain)) {
+    const cleanedEffective = String(effectiveRawHost).trim().toLowerCase();
+    if (cleanedEffective) {
+      allowedHosts.add(cleanedEffective);
+    }
+  }
 
   const isAllowedUrl = (rawUrl) => {
     try {
@@ -192,7 +216,7 @@ function verifyOrigin(req, res, next) {
       if (!allowedHosts.has(parsedHost)) return false;
       const { host: normalizedParsedHost } = utils.normalizeHostHeader(parsedHost, defaultDomain);
       const isDefaultTarget = normalizedParsedHost === defaultHost;
-      const requireHttps = prodNonLocal && (isDefaultTarget || !isCustomDomainRequest || env.CUSTOM_DOMAIN_USE_HTTPS);
+      const requireHttps = prodNonLocal && (isDefaultTarget || !isVerifiedCustomDomain || env.CUSTOM_DOMAIN_USE_HTTPS);
       if (requireHttps && parsed.protocol !== "https:") return false;
       return true;
     } catch {
@@ -303,11 +327,23 @@ async function adminSetup(req, res, next) {
   res.redirect("/create-admin");
 }
 
+// block API registration routes until the initial admin account exists
+async function requireAdminSetup(req, res, next) {
+  const isThereAUser = req.user || (await query.user.findAny());
+  if (isThereAUser) {
+    next();
+    return;
+  }
+
+  next(new CustomError("Initial admin setup is required.", 403));
+}
+
 module.exports = {
   adminSetup,
   error,
   parseQuery,
   rateLimit,
+  requireAdminSetup,
   verify,
   verifyOrigin,
 }

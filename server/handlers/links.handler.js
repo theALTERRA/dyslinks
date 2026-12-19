@@ -129,7 +129,7 @@ async function create(req, res) {
 
   const [existingLink, existingCustomUrl] = await Promise.all([
     shouldReuse &&
-      query.link.find({
+      query.link.findReusable({
         target,
         user_id: req.user.id,
         domain_id
@@ -677,15 +677,25 @@ function enqueueVisit(req, link, { skipIncrement = false } = {}) {
   });
 }
 
+async function getRequestCustomDomain(req, hostname) {
+  if (!hostname) return null;
+  if (req._customDomainLookup && req._customDomainLookup.hostname === hostname) {
+    return req._customDomainLookup.domain;
+  }
+  const domain = (await query.domain.find({ address: hostname })) || null;
+  req._customDomainLookup = { hostname, domain };
+  return domain;
+}
+
 async function redirect(req, res, next) {
   const normalizedPath = req.path.replace(/^\/+/, "").toLowerCase();
   if (utils.preservedURLsSet.has(normalizedPath)) return next();
 
   // 1. If custom domain, get domain info
   const { host, hostname } = utils.getRequestHost(req);
-  const isCustomHost = !!host && host !== utils.DEFAULT_HOST;
+  const isCustomHost = !utils.isDefaultRequestHost(host);
   const domain = isCustomHost
-    ? await query.domain.find({ address: hostname })
+    ? await getRequestCustomDomain(req, hostname)
     : null;
 
   // Do not fall back to default domain links when accessed via an unknown custom domain
@@ -748,6 +758,9 @@ async function redirect(req, res, next) {
 
   // 6. If link is protected, redirect to password page
   if (link.password) {
+    if (link.max_clicks != null && await query.link.isClickLimitReached(link.id)) {
+      return res.redirect(fallbackUrl);
+    }
     if ("authorization" in req.headers) {
       const authHeader = req.headers.authorization;
       const firstSpace = authHeader.indexOf(" ");
@@ -850,6 +863,10 @@ async function redirectProtected(req, res) {
     }
   }
 
+  if (link.max_clicks != null && await query.link.isClickLimitReached(link.id)) {
+    throw new CustomError("Couldn't find the link.", 400);
+  }
+
   if (!utils.isSafeUrl(link.target, { allowCustomProtocols: true })) {
     throw new CustomError("Target URL is not valid.", 400);
   }
@@ -904,36 +921,71 @@ async function redirectProtected(req, res) {
 
 async function redirectCustomDomainHomepage(req, res, next) {
   const { host, hostname } = utils.getRequestHost(req);
-  if (!host || host === utils.DEFAULT_HOST) {
-    next();
-    return;
-  }
-
-  // Allow unlocking password-protected links and footer support email on custom/shared domains
-  if (
-    (req.method === "POST" && /^\/api(?:\/v2)?\/links\/[^/]+\/protected\/?$/.test(req.path)) ||
-    (req.method === "GET" && req.path === "/get-support-email")
-  ) {
+  if (utils.isDefaultRequestHost(host)) {
     next();
     return;
   }
 
   const path = req.path;
+  const isReadMethod = req.method === "GET" || req.method === "HEAD";
+
+  // Always allow health checks (e.g. Docker HEALTHCHECK against 127.0.0.1)
+  if (isReadMethod && /^\/api(?:\/v2)?\/health\/?$/i.test(path)) {
+    next();
+    return;
+  }
+
+  const domain = await getRequestCustomDomain(req, hostname);
   const pathName = path.replace(/^\/+/, "").split("/")[0].toLowerCase();
+
+  // Reject or redirect unregistered non-default hosts away from app and API routes
+  if (!domain) {
+    if (isReadMethod && /^\/404\/?$/i.test(path)) {
+      next();
+      return;
+    }
+    if ((pathName === "api" || !isReadMethod) && !req.isHTML) {
+      res.status(404).json({ error: "Not found." });
+      return;
+    }
+    res.redirect(302, "/404");
+    return;
+  }
+
+  // Block banned custom domains from app/API/unlock routes while allowing /banned and footer support email
+  if (domain.banned) {
+    if (
+      (isReadMethod && /^\/banned\/?$/i.test(path)) ||
+      (req.method === "GET" && /^\/get-support-email\/?$/i.test(path))
+    ) {
+      next();
+      return;
+    }
+    if ((pathName === "api" || !isReadMethod) && !req.isHTML) {
+      res.status(403).json({ error: "This domain has been banned." });
+      return;
+    }
+    res.redirect(302, "/banned");
+    return;
+  }
+
+  // Allow unlocking password-protected links and footer support email on registered custom domains
+  if (
+    (req.method === "POST" && /^\/api(?:\/v2)?\/links\/[^/]+\/protected\/?$/i.test(path)) ||
+    (req.method === "GET" && /^\/get-support-email\/?$/i.test(path))
+  ) {
+    next();
+    return;
+  }
+
   if (
     path === "/" ||
     (pathName !== "banned" && utils.preservedURLsSet.has(pathName))
   ) {
-    const domain = await query.domain.find({ address: hostname });
-    if (domain?.banned) {
-      if (pathName !== "banned") {
-        res.redirect(302, "/banned");
-        return;
-      }
-    } else if (domain?.homepage && utils.isSafeUrl(domain.homepage)) {
+    if (domain.homepage && utils.isSafeUrl(domain.homepage)) {
       res.redirect(302, domain.homepage);
       return;
-    } else if (domain && pathName !== "404") {
+    } else if (pathName !== "404") {
       res.redirect(302, utils.getSiteURL());
       return;
     }
@@ -994,10 +1046,16 @@ async function checkSlug(req, res) {
   }
 
   let domain_id = null;
-  const rawDomain = typeof req.query.domain === "string" ? req.query.domain.trim() : "";
-  if (rawDomain) {
-    const normalizedDomain = utils.normalizeHostname(rawDomain);
-    if (normalizedDomain && normalizedDomain !== utils.DEFAULT_HOST) {
+  const hasDomainParam = req.query.domain !== undefined && req.query.domain !== "";
+  if (hasDomainParam) {
+    if (typeof req.query.domain !== "string") {
+      return res.status(400).json({ available: false, reason: "invalid_domain" });
+    }
+    const normalizedDomain = utils.normalizeHostname(req.query.domain);
+    if (!normalizedDomain) {
+      return res.status(400).json({ available: false, reason: "invalid_domain" });
+    }
+    if (normalizedDomain !== utils.DEFAULT_HOST) {
       const domain = await query.domain.find({ address: normalizedDomain });
       const canUseOwn = !env.DISALLOW_CUSTOM_DOMAINS || req.user.admin;
       const allowed = domain && !domain.banned && (domain.shared || (canUseOwn && domain.user_id === req.user.id));
@@ -1005,6 +1063,12 @@ async function checkSlug(req, res) {
         return res.status(400).json({ available: false, reason: "invalid_domain" });
       }
       domain_id = domain.id;
+    }
+  } else if (req.user?.default_domain_id) {
+    const defaultDomain = await query.domain.find({ id: req.user.default_domain_id });
+    const canUseOwn = !env.DISALLOW_CUSTOM_DOMAINS || req.user.admin;
+    if (defaultDomain && !defaultDomain.banned && (defaultDomain.shared || (canUseOwn && defaultDomain.user_id === req.user.id))) {
+      domain_id = defaultDomain.id;
     }
   }
 

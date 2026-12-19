@@ -35,6 +35,7 @@ router.post(
   "/signup",
   locals.viewTemplate("partials/auth/signup_form"),
   auth.featureAccess([!env.DISALLOW_REGISTRATION]),
+  helpers.requireAdminSetup,
   validators.signup,
   helpers.verify,
   helpers.rateLimit({ window: 60, limit: 5 }),
@@ -100,7 +101,7 @@ router.delete(
 router.post(
   "/reset-password",
   locals.viewTemplate("partials/reset_password/request_form"),
-  auth.featureAccess([env.MAIL_ENABLED]),
+  auth.featureAccess([env.MAIL_ENABLED, !env.DISALLOW_LOGIN_FORM]),
   validators.resetPassword,
   helpers.verify,
   helpers.rateLimit({ window: 60, limit: 3 }),
@@ -115,6 +116,7 @@ router.post(
 router.post(
   "/new-password",
   locals.viewTemplate("partials/reset_password/new_password_form"),
+  auth.featureAccess([!env.DISALLOW_LOGIN_FORM]),
   locals.newPassword,
   validators.newPassword,
   helpers.verify,

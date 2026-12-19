@@ -34,6 +34,15 @@ async function validateDomainHomepageTarget(homepage, domainAddress, res) {
 async function add(req, res) {
   const { address, homepage } = req.body;
 
+  try {
+    await validators.bannedDomain(address);
+  } catch (err) {
+    if (err instanceof CustomError) {
+      res.locals.errors = { address: err.message };
+    }
+    throw err;
+  }
+
   await validateDomainHomepageTarget(homepage, address, res);
 
   let domain;
@@ -242,7 +251,11 @@ async function removeAdmin(req, res) {
     req.query.links === "on";
 
   const { domain, affectedLinks, affectedUsers } = await knex.transaction(async (trx) => {
-    const domain = await trx("domains").where({ id }).first();
+    const domainQuery = trx("domains").where({ id });
+    if (!knex.isSQLite) {
+      domainQuery.forUpdate();
+    }
+    const domain = await domainQuery.first();
 
     if (!domain) {
       throw new CustomError("Could not find the domain.", 400);
@@ -251,6 +264,8 @@ async function removeAdmin(req, res) {
     const domainLinks = await trx("links")
       .select("id", "address", "domain_id")
       .where("domain_id", domain.id);
+
+    const now = utils.dateToUTC(new Date());
 
     if (links) {
       await trx("links").where("domain_id", domain.id).delete();
@@ -273,9 +288,24 @@ async function removeAdmin(req, res) {
       }
 
       try {
-        await trx("links")
-          .where("domain_id", domain.id)
-          .update({ domain_id: null, updated_at: utils.dateToUTC(new Date()) });
+        if (domain.banned) {
+          await trx("links")
+            .where("domain_id", domain.id)
+            .andWhere("banned", false)
+            .update({
+              domain_id: null,
+              banned: true,
+              banned_by_id: domain.banned_by_id || req.user.id,
+              updated_at: now,
+            });
+          await trx("links")
+            .where("domain_id", domain.id)
+            .update({ domain_id: null, updated_at: now });
+        } else {
+          await trx("links")
+            .where("domain_id", domain.id)
+            .update({ domain_id: null, updated_at: now });
+        }
       } catch (err) {
         if (utils.isUniqueConstraintError(err)) {
           throw new CustomError("Cannot detach links due to slug collision on the default domain.", 409);
@@ -290,7 +320,7 @@ async function removeAdmin(req, res) {
 
     await trx("users")
       .where("default_domain_id", domain.id)
-      .update({ default_domain_id: null, updated_at: utils.dateToUTC(new Date()) });
+      .update({ default_domain_id: null, updated_at: now });
 
     await trx("domains").where("id", domain.id).delete();
 

@@ -45,8 +45,15 @@ test("isSafeUrl blocks dangerous schemes and private/loopback targets", () => {
     "http://[::1]/",
     "http://[fc00::1]/",
     "http://[fe80::1]/",
+    "http://[fec0::1]/",
+    "http://[feff::1]/",
     "http://[ff02::1]/",
     "http://[::ffff:127.0.0.1]/",
+    "http://[::ffff:0:127.0.0.1]/",
+    "http://[::ffff:0:10.0.0.1]/",
+    "http://[2002:7f00:1::1]/",
+    "http://[2002:c0a8:101::1]/",
+    "http://[2001:0:4136:e378:8000:63bf:80ff:fffe]/",
     "http://example.com/\r\nSet-Cookie: a=b",
     "ftp://example.com/file",
     "ms-word:ofe|u|https://evil.example/doc.docx",
@@ -74,6 +81,29 @@ test("isSafeUrl allows valid public URLs and safe non-web schemes when enabled",
 
   assert.equal(utils.isSafeUrl("mailto:user@example.com", { allowCustomProtocols: false }), false);
   assert.equal(utils.isSafeUrl("mailto:user@example.com", { allowCustomProtocols: true }), true);
+});
+
+test("isPrivateHostname blocks RFC 2765 IPv4-translated, 6to4 private, Teredo private, and deprecated site-local IPv6 while allowing public IPv6", () => {
+  for (const priv of [
+    "::ffff:0:127.0.0.1",
+    "::ffff:0:10.0.0.1",
+    "2002:7f00:0001::1",
+    "2002:c0a8:0101::1",
+    "2002:a9fe:a9fe::1",
+    "2001:0000:4136:e378:8000:63bf:80ff:fffe",
+    "fec0::1",
+    "feff::1",
+  ]) {
+    assert.equal(utils.isPrivateHostname(priv), true, `Expected private IPv6: ${priv}`);
+  }
+
+  for (const pub of [
+    "2606:4700:4700::1111",
+    "2002:5db8:d822::1",
+    "::ffff:0:93.184.216.34",
+  ]) {
+    assert.equal(utils.isPrivateHostname(pub), false, `Expected public IPv6: ${pub}`);
+  }
 });
 
 test("isUniqueConstraintError recognizes SQLite, PostgreSQL, and MySQL errors", () => {

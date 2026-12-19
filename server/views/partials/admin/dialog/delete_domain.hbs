@@ -9,6 +9,9 @@
         <input id="delete-domain-links" name="links" type="checkbox" />
         Delete all links too
       </label>
+      {{#if banned}}
+        <p><small>If unchecked, links moved to the default domain will stay banned.</small></p>
+      {{/if}}
     </div>
   {{/if}}
   <div class="buttons">

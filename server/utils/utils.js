@@ -194,6 +194,18 @@ function isPrivateHostname(hostname) {
       return isPrivateIPv4(groupsToIPv4(groups[6], groups[7]));
     }
 
+    // ::ffff:0:0:0/96 (RFC 2765 IPv4-translated)
+    if (
+      groups[0] === 0 &&
+      groups[1] === 0 &&
+      groups[2] === 0 &&
+      groups[3] === 0 &&
+      groups[4] === 0xffff &&
+      groups[5] === 0
+    ) {
+      return isPrivateIPv4(groupsToIPv4(groups[6], groups[7]));
+    }
+
     // 64:ff9b::/96 (NAT64) and 64:ff9b:1::/48 (local-use NAT64)
     if (groups[0] === 0x0064 && groups[1] === 0xff9b) {
       if (groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0) {
@@ -202,8 +214,22 @@ function isPrivateHostname(hostname) {
       if (groups[2] === 0x0001) return true;
     }
 
+    // 2002::/16 (6to4 embedding an IPv4 address in groups[1..2])
+    if (groups[0] === 0x2002) {
+      return isPrivateIPv4(groupsToIPv4(groups[1], groups[2]));
+    }
+
+    // 2001::/32 (Teredo embedding server IPv4 in groups[2..3] and inverted client IPv4 in groups[6..7])
+    if (groups[0] === 0x2001 && groups[1] === 0x0000) {
+      return (
+        isPrivateIPv4(groupsToIPv4(groups[6] ^ 0xffff, groups[7] ^ 0xffff)) ||
+        isPrivateIPv4(groupsToIPv4(groups[2], groups[3]))
+      );
+    }
+
     if ((groups[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
     if ((groups[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link local
+    if ((groups[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 deprecated site-local
     if ((groups[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
     if (groups[0] === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) return true; // 100::/64 discard
     if (groups[0] === 0x2001 && groups[1] === 0x0db8) return true; // 2001:db8::/32 documentation
@@ -423,6 +449,13 @@ function isLocalDomain(domain) {
 const DEFAULT_DOMAIN_CLEAN = cleanDefaultDomain();
 const DEFAULT_HOST = normalizeHostname(DEFAULT_DOMAIN_CLEAN);
 const IS_LOCAL_DEFAULT_DOMAIN = isLocalDomain(DEFAULT_DOMAIN_CLEAN);
+
+function isDefaultRequestHost(host) {
+  if (!host) return true;
+  if (host === DEFAULT_HOST) return true;
+  if (IS_LOCAL_DEFAULT_DOMAIN && isLocalDomain(host)) return true;
+  return false;
+}
 
 function getSiteURL() {
   const protocol = !env.isDev && !IS_LOCAL_DEFAULT_DOMAIN ? "https://" : "http://";
@@ -875,6 +908,7 @@ module.exports = {
   hashApiKey,
   IS_LOCAL_DEFAULT_DOMAIN,
   isAdmin,
+  isDefaultRequestHost,
   isHashedApiKey,
   isHttpUrl,
   isLocalDomain,

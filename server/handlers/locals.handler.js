@@ -50,7 +50,9 @@ function initAppLocals(app) {
 
 function config(req, res, next) {
   const { host: reqHost } = utils.getRequestHost(req);
-  const isCustomDomain = !!reqHost && reqHost !== utils.DEFAULT_HOST;
+  const isCustomDomain = typeof utils.isDefaultRequestHost === "function"
+    ? !utils.isDefaultRequestHost(reqHost)
+    : (!!reqHost && reqHost !== utils.DEFAULT_HOST);
   res.locals.current_path = (req.path || "/").toLowerCase().replace(/\/+$/, "") || "/";
   res.locals.site_url = isCustomDomain ? SITE_ORIGIN : "";
   next();

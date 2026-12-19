@@ -359,19 +359,24 @@ test("2. Non-local production DEFAULT_DOMAIN enforces Secure cookies, CSP, HTTPS
 
       try {
         // Admin creation on non-local DEFAULT_DOMAIN sets Secure cookie on login
-        const createAdmin = await fetch(url + "/api/auth/create-admin", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "application/json" },
-          body: JSON.stringify({ email: "prodadmin@example.com", password: "ProdPassword123!" }),
-        });
-        assert.equal(createAdmin.status, 201);
-        const adminToken = (await createAdmin.json()).token;
-
-        const loginRes = await fetch(url + "/api/auth/login", {
+        const createAdmin = await reqHttp("/api/auth/create-admin", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             Accept: "application/json",
+            Host: "links.example.com",
+          },
+          body: JSON.stringify({ email: "prodadmin@example.com", password: "ProdPassword123!" }),
+        });
+        assert.equal(createAdmin.status, 201);
+        const adminToken = JSON.parse(createAdmin.text).token;
+
+        const loginRes = await reqHttp("/api/auth/login", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            Host: "links.example.com",
             Origin: "https://links.example.com",
           },
           body: JSON.stringify({ email: "prodadmin@example.com", password: "ProdPassword123!" }),
@@ -379,17 +384,18 @@ test("2. Non-local production DEFAULT_DOMAIN enforces Secure cookies, CSP, HTTPS
         assert.equal(loginRes.status, 200);
 
         // HTML login sets Secure cookie
-        const htmlLogin = await fetch(url + "/api/auth/login", {
+        const htmlLogin = await reqHttp("/api/auth/login", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             Accept: "text/html",
+            Host: "links.example.com",
             Origin: "https://links.example.com",
           },
           body: JSON.stringify({ email: "prodadmin@example.com", password: "ProdPassword123!" }),
         });
         assert.equal(htmlLogin.status, 200);
-        const setCookies = htmlLogin.headers.getSetCookie();
+        const setCookies = htmlLogin.headers["set-cookie"] || [];
         assert.ok(setCookies.some((c) => /^token=/.test(c) && /;\\s*Secure/i.test(c)), "Expected Secure cookie in prod");
 
         // CSP on DEFAULT_DOMAIN includes upgrade-insecure-requests and HSTS
@@ -425,16 +431,26 @@ test("2. Non-local production DEFAULT_DOMAIN enforces Secure cookies, CSP, HTTPS
         const apiKey = JSON.parse(goodOriginDefault.text).apikey;
 
         // Add custom domain and password-protected link on it
-        const domRes = await fetch(url + "/api/domains/admin", {
+        const domRes = await reqHttp("/api/domains/admin", {
           method: "POST",
-          headers: { "x-api-key": apiKey, "Content-Type": "application/json", Accept: "application/json" },
+          headers: {
+            "x-api-key": apiKey,
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            Host: "links.example.com",
+          },
           body: JSON.stringify({ address: "custom.example.org", shared: true }),
         });
         assert.equal(domRes.status, 200);
 
-        const linkRes = await fetch(url + "/api/links", {
+        const linkRes = await reqHttp("/api/links", {
           method: "POST",
-          headers: { "x-api-key": apiKey, "Content-Type": "application/json", Accept: "application/json" },
+          headers: {
+            "x-api-key": apiKey,
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            Host: "links.example.com",
+          },
           body: JSON.stringify({
             target: "https://example.org/custom-prot",
             customurl: "cprot",
@@ -443,7 +459,7 @@ test("2. Non-local production DEFAULT_DOMAIN enforces Secure cookies, CSP, HTTPS
           }),
         });
         assert.equal(linkRes.status, 201);
-        const linkUuid = (await linkRes.json()).id;
+        const linkUuid = JSON.parse(linkRes.text).id;
 
         // Custom domain page with CUSTOM_DOMAIN_USE_HTTPS=false omits upgrade-insecure-requests & HSTS
         const customGet = await reqHttp("/cprot", {
@@ -671,8 +687,33 @@ test("4. GET /verify and GET /verify-email are read-only confirmation pages; POS
   });
   assert.equal(postChg.status, 200);
   assert.match(postChg.body, /Email address is verified/);
-  assert.ok((postChg.headers["set-cookie"] || []).some((c) => /^token=[^;]/.test(c)));
+  assert.equal((postChg.headers["set-cookie"] || []).some((c) => /^token=[^;]/.test(c)), false);
   assert.equal((await knex("users").where({ id: ceUser.id }).first()).email, "ce-updated@example.com");
+
+  // Authenticated change-email POST with active matching session cookie refreshes session cookie
+  const ceUserAuthed = await createAndAuthUser("ce-authed@example.com", "CePass123!");
+  const ceTokenAuthed = crypto.randomUUID();
+  await knex("users").where({ id: ceUserAuthed.id }).update({
+    change_email_address: "ce-authed-updated@example.com",
+    change_email_token: ceTokenAuthed,
+    change_email_expires: "2099-01-01 00:00:00",
+  });
+
+  const postChgAuthed = await rawRequest("/api/auth/verify-email", {
+    method: "POST",
+    headers: {
+      Host: "localhost:3000",
+      Accept: "text/html",
+      "Content-Type": "application/x-www-form-urlencoded",
+      Origin: "http://localhost:3000",
+      Cookie: `token=${ceUserAuthed.token}`,
+    },
+    body: new URLSearchParams({ change_email_token: ceTokenAuthed }).toString(),
+  });
+  assert.equal(postChgAuthed.status, 200);
+  assert.match(postChgAuthed.body, /Email address is verified/);
+  assert.ok((postChgAuthed.headers["set-cookie"] || []).some((c) => /^token=[^;]/.test(c)));
+  assert.equal((await knex("users").where({ id: ceUserAuthed.id }).first()).email, "ce-authed-updated@example.com");
 });
 
 test("5. POST /api/auth/signup with MAIL_ENABLED=true avoids registered email enumeration", async () => {

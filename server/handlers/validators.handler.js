@@ -91,12 +91,16 @@ function passwordField(name = "password", { min = 8, max = 64, message = "Passwo
 
 function targetField({ optional = false } = {}) {
   const base = optional
-    ? body("target").optional({ values: "falsy" })
+    ? body("target").optional({ values: "undefined" })
     : body("target").exists({ values: "falsy" }).withMessage("Target is missing.");
   return base
     .isString()
+    .withMessage("Target is missing.")
     .bail()
     .trim()
+    .notEmpty()
+    .withMessage("Target is missing.")
+    .bail()
     .isLength({ min: 1, max: 2040 })
     .withMessage("Maximum URL length is 2040.")
     .bail()
@@ -111,8 +115,16 @@ function targetField({ optional = false } = {}) {
     .withMessage(`${env.DEFAULT_DOMAIN} URLs are not allowed.`);
 }
 
-function customAddressField(name, { requireUser = false, invalidMessage = "Custom URL is not valid." } = {}) {
-  let chain = body(name).optional({ values: "falsy" });
+function customAddressField(
+  name,
+  {
+    requireUser = false,
+    invalidMessage = "Custom URL is not valid.",
+    optionalValues = "falsy",
+    emptyMessage = "Custom URL is missing.",
+  } = {}
+) {
+  let chain = body(name).optional({ values: optionalValues });
   if (requireUser) {
     chain = chain
       .custom(checkUser)
@@ -121,8 +133,12 @@ function customAddressField(name, { requireUser = false, invalidMessage = "Custo
   }
   return chain
     .isString()
+    .withMessage(invalidMessage)
     .bail()
     .trim()
+    .notEmpty()
+    .withMessage(emptyMessage)
+    .bail()
     .isLength({ min: 1, max: 64 })
     .withMessage("Custom URL length must be between 1 and 64.")
     .custom(value => utils.customAddressRegex.test(value) || utils.customAlphabetRegex.test(value))
@@ -371,7 +387,11 @@ const editLink = [
     .bail()
     .isLength({ min: 6, max: 64 })
     .withMessage("Password length must be between 6 and 64."),
-  customAddressField("address", { invalidMessage: "Custom URL is not valid" }),
+  customAddressField("address", {
+    invalidMessage: "Custom URL is not valid.",
+    optionalValues: "undefined",
+    emptyMessage: "Custom URL is missing.",
+  }),
   expireInField(),
   maxClicksField(),
   body("description")
