@@ -1,5 +1,11 @@
-# specify node.js image
+# specify node.js image (tracks latest Node 26 LTS patches)
 FROM node:26-alpine
+
+# enforce minimum patched Node.js version (CVE-2026-143945 fixed in 26.15.1)
+# and apply latest Alpine OS security patches
+ARG MIN_NODE_VERSION=26.15.1
+RUN node -e 'const min = (process.env.MIN_NODE_VERSION || "").trim(); if (!/^\d+\.\d+\.\d+$/.test(min)) { console.error("Invalid MIN_NODE_VERSION: " + min); process.exit(1); } const cur = process.versions.node.split("-")[0].split(".").map(Number); const req = min.split(".").map(Number); const ok = cur[0] > req[0] || (cur[0] === req[0] && (cur[1] > req[1] || (cur[1] === req[1] && cur[2] >= req[2]))); if (!ok) { console.error("Refusing to build with vulnerable Node.js " + process.version + " (< v" + min + "). Rebuild with: docker build --pull"); process.exit(1); }' \
+    && apk upgrade --no-cache
 
 # use production node environment by default
 ENV NODE_ENV=production
