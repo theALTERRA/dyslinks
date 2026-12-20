@@ -22,6 +22,7 @@ services:
       ENABLE_RATE_LIMIT: ${ENABLE_RATE_LIMIT:-true}
       DISALLOW_ANONYMOUS_LINKS: ${DISALLOW_ANONYMOUS_LINKS:-true}
       DISALLOW_REGISTRATION: ${DISALLOW_REGISTRATION:-true}
+      DB_CLIENT: better-sqlite3
       DB_FILENAME: /var/lib/dyslinks/data.sqlite
       REDIS_ENABLED: "true"
       REDIS_HOST: redis
@@ -47,7 +48,7 @@ services:
       - |
         umask 077
         if [ -n "$$REDIS_PASSWORD_FILE" ] && [ -r "$$REDIS_PASSWORD_FILE" ]; then
-          REDIS_PASS=$$(tr -d '\r\n' < "$$REDIS_PASSWORD_FILE")
+          REDIS_PASS=$$(tr -d '\r\n' < "$$REDIS_PASSWORD_FILE" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$$//')
         else
           REDIS_PASS="$$REDISCLI_AUTH"
         fi
@@ -64,7 +65,7 @@ services:
     expose:
       - 6379
     healthcheck:
-      test: ["CMD-SHELL", 'if [ -n "$$REDIS_PASSWORD_FILE" ] && [ -r "$$REDIS_PASSWORD_FILE" ]; then REDISCLI_AUTH=$$(tr -d "\r\n" < "$$REDIS_PASSWORD_FILE") redis-cli ping; else redis-cli ping; fi']
+      test: ["CMD-SHELL", 'if [ -n "$$REDIS_PASSWORD_FILE" ] && [ -r "$$REDIS_PASSWORD_FILE" ]; then PASS=$$(tr -d "\r\n" < "$$REDIS_PASSWORD_FILE" | sed -e "s/^[[:space:]]*//" -e "s/[[:space:]]*$$//"); [ "$$(REDISCLI_AUTH="$$PASS" redis-cli ping)" = "PONG" ]; else [ "$$(redis-cli ping)" = "PONG" ]; fi']
       interval: 10s
       timeout: 5s
       retries: 5

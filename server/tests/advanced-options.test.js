@@ -21,6 +21,7 @@ process.env.DISALLOW_REGISTRATION = "true";
 process.env.DISALLOW_ANONYMOUS_LINKS = "false";
 process.env.NODE_APP_INSTANCE = "1";
 
+const { waitFor } = require("./helpers");
 const knex = require("../knex");
 const { app } = require("../server");
 const maxClicksMigration = require("../migrations/20261211000000_link_max_clicks");
@@ -265,10 +266,14 @@ test("max_clicks validates inputs, enforces atomic click limit on redirect & pro
   assert.equal(r3.status, 302);
   assert.equal(r3.headers.location, "/404");
 
-  // Allow async visit queue microtask to settle and confirm visit_count wasn't double-incremented
-  await new Promise((r) => setTimeout(r, 80));
+  // Wait for async visit queue to record visit and confirm visit_count wasn't double-incremented
   const dbRow = await knex("links").where({ uuid: created.json.id }).first();
-  assert.equal(dbRow.visit_count, 2);
+  await waitFor(async () => {
+    const visitRow = await knex("visits").where({ link_id: dbRow.id }).first();
+    return visitRow && visitRow.total >= 2;
+  });
+  const afterRow = await knex("links").where({ id: dbRow.id }).first();
+  assert.equal(afterRow.visit_count, 2);
 
   // Raise limit via PATCH -> 1 more click succeeds, next fails
   const raised = await jsonRequest(`/api/links/${created.json.id}`, {

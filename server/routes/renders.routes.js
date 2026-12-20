@@ -16,6 +16,7 @@ function noStore(req, res, next) {
 // pages
 router.get(
   "/",
+  noStore,
   auth.jwtLoosePage,
   helpers.adminSetup,
   locals.userHome,
@@ -155,25 +156,28 @@ router.get(
 // partial renders
 router.get(
   "/confirm-link-delete",
+  noStore,
   locals.noLayout,
-  locals.viewTemplate("partials/links/dialog/message"),
+  locals.viewTemplate("partials/dialog_message"),
   auth.jwt,
   renders.confirmLinkDelete
 );
 
 router.post(
   "/confirm-links-delete",
+  noStore,
   helpers.verifyOrigin,
   locals.noLayout,
-  locals.viewTemplate("partials/links/dialog/message"),
+  locals.viewTemplate("partials/dialog_message"),
   auth.jwt,
   renders.confirmLinksDelete
 );
 
 router.get(
   "/confirm-link-ban",
+  noStore,
   locals.noLayout,
-  locals.viewTemplate("partials/links/dialog/message"),
+  locals.viewTemplate("partials/dialog_message"),
   auth.jwt,
   auth.admin,
   renders.confirmLinkBan
@@ -181,8 +185,9 @@ router.get(
 
 router.get(
   "/confirm-user-delete",
+  noStore,
   locals.noLayout,
-  locals.viewTemplate("partials/admin/dialog/message"),
+  locals.viewTemplate("partials/dialog_message"),
   auth.jwt,
   auth.admin,
   renders.confirmUserDelete
@@ -190,8 +195,9 @@ router.get(
 
 router.get(
   "/confirm-user-ban",
+  noStore,
   locals.noLayout,
-  locals.viewTemplate("partials/admin/dialog/message"),
+  locals.viewTemplate("partials/dialog_message"),
   auth.jwt,
   auth.admin,
   renders.confirmUserBan
@@ -199,8 +205,9 @@ router.get(
 
 router.get(
   "/create-user",
+  noStore,
   locals.noLayout,
-  locals.viewTemplate("partials/admin/dialog/message"),
+  locals.viewTemplate("partials/dialog_message"),
   auth.jwt,
   auth.admin,
   renders.createUser
@@ -208,8 +215,9 @@ router.get(
 
 router.get(
   "/add-domain",
+  noStore,
   locals.noLayout,
-  locals.viewTemplate("partials/admin/dialog/message"),
+  locals.viewTemplate("partials/dialog_message"),
   auth.jwt,
   auth.admin,
   renders.addDomainAdmin
@@ -218,8 +226,9 @@ router.get(
 
 router.get(
   "/confirm-domain-ban",
+  noStore,
   locals.noLayout,
-  locals.viewTemplate("partials/admin/dialog/message"),
+  locals.viewTemplate("partials/dialog_message"),
   auth.jwt,
   auth.admin,
   renders.confirmDomainBan
@@ -228,8 +237,9 @@ router.get(
 
 router.get(
   "/confirm-domain-delete-admin",
+  noStore,
   locals.noLayout,
-  locals.viewTemplate("partials/admin/dialog/message"),
+  locals.viewTemplate("partials/dialog_message"),
   auth.jwt,
   auth.admin,
   renders.confirmDomainDeleteAdmin
@@ -237,8 +247,9 @@ router.get(
 
 router.get(
   "/edit-domain-admin",
+  noStore,
   locals.noLayout,
-  locals.viewTemplate("partials/admin/dialog/message"),
+  locals.viewTemplate("partials/dialog_message"),
   auth.jwt,
   auth.admin,
   renders.editDomainAdmin
@@ -246,6 +257,7 @@ router.get(
 
 router.get(
   "/link/edit/:id",
+  noStore,
   locals.noLayout,
   auth.jwt,
   renders.linkEdit
@@ -253,6 +265,7 @@ router.get(
 
 router.get(
   "/admin/link/edit/:id",
+  noStore,
   locals.noLayout,
   auth.jwt,
   auth.admin,
@@ -261,6 +274,7 @@ router.get(
 
 router.get(
   "/add-domain-form",
+  noStore,
   locals.noLayout,
   auth.jwt,
   auth.customDomainAccess,
@@ -269,6 +283,7 @@ router.get(
 
 router.get(
   "/edit-domain",
+  noStore,
   locals.noLayout,
   locals.viewTemplate("partials/settings/domain/edit"),
   auth.jwt,
@@ -278,6 +293,7 @@ router.get(
 
 router.get(
   "/confirm-domain-delete",
+  noStore,
   locals.noLayout,
   locals.viewTemplate("partials/settings/domain/delete"),
   auth.jwt,
@@ -287,6 +303,7 @@ router.get(
 
 router.get(
   "/confirm-apikey-delete",
+  noStore,
   locals.noLayout,
   locals.viewTemplate("partials/settings/apikey_delete"),
   auth.jwt,

@@ -6,7 +6,6 @@ const { isbot } = require("isbot");
 
 const validators = require("./validators.handler");
 const auth = require("./auth.handler");
-const map = require("../utils/map.json");
 const transporter = require("../mail");
 const query = require("../queries");
 const queue = require("../queues");
@@ -232,6 +231,9 @@ async function editLink(req, res, { template, sanitizeHtml }) {
   }
 
   let isChanged = false;
+  const clearExpireIn = req.body.clear_expire_in === true;
+  delete req.body.clear_expire_in;
+
   [
     [req.body.address, "address"],
     [req.body.target, "target"],
@@ -241,7 +243,12 @@ async function editLink(req, res, { template, sanitizeHtml }) {
     [req.body.password, "password"]
   ].forEach(([value, name]) => {
     if (value === undefined) {
-      delete req.body[name];
+      if (name === "expire_in" && clearExpireIn && link.expire_in) {
+        req.body.expire_in = null;
+        isChanged = true;
+      } else {
+        delete req.body[name];
+      }
       return;
     }
     if (value === "" || value === null) {
@@ -257,7 +264,8 @@ async function editLink(req, res, { template, sanitizeHtml }) {
       } else if (
         name === "expire_in" &&
         link.expire_in &&
-        ((!req.isHTML && (value === null || value === "")) ||
+        (clearExpireIn ||
+          (!req.isHTML && (value === null || value === "")) ||
           differenceInSeconds(utils.parseDatetime(link.expire_in), new Date()) >= 60)
       ) {
         req.body.expire_in = null;
@@ -520,9 +528,18 @@ async function ban(req, res) {
 
   let hostAddresses = [];
   if (body.host && lookupHost) {
-    const dnsRecords = await dnsLookup(lookupHost, { all: true }).catch(() => {
-      throw new CustomError("Couldn't fetch DNS info.");
-    });
+    let dnsTimer;
+    const dnsRecords = await Promise.race([
+      dnsLookup(lookupHost, { all: true }),
+      new Promise((_, reject) => {
+        dnsTimer = setTimeout(() => reject(new Error("DNS lookup timed out")), 5000);
+        if (typeof dnsTimer.unref === "function") dnsTimer.unref();
+      }),
+    ])
+      .finally(() => clearTimeout(dnsTimer))
+      .catch(() => {
+        throw new CustomError("Couldn't fetch DNS info.");
+      });
     hostAddresses = [...new Set((dnsRecords || []).map(r => r?.address).filter(Boolean))];
   }
 
@@ -802,9 +819,6 @@ async function redirect(req, res, next) {
         }
       }
     }
-    if (link.max_clicks != null && await query.link.isClickLimitReached(link.id)) {
-      return res.redirect(fallbackUrl);
-    }
     await auth.attachHeaderUser(req, res);
     res.render("protected", {
       title: "Protected short link",
@@ -1022,7 +1036,6 @@ async function stats(req, res) {
     res.render("partials/stats", {
       link: utils.sanitize.link_html(link),
       stats,
-      map,
     });
     return;
   }

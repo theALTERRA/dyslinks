@@ -6,9 +6,7 @@
     </p>
     <form
       id="edit-domain-form"
-      hx-patch="/api/domains/{id}"
-      hx-ext="path-params"
-      hx-vals='{"id":{{json id}} }'
+      hx-patch="/api/domains/{{id}}"
       hx-target="closest .content"
       hx-swap="outerHTML"
       hx-indicator="closest .content"

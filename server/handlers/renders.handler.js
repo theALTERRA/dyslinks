@@ -214,7 +214,7 @@ async function confirmLinkDelete(req, res) {
       })
     : null;
   if (!link) {
-    return res.render("partials/links/dialog/message", {
+    return res.render("partials/dialog_message", {
       layout: false,
       message: "Could not find the link."
     });
@@ -238,7 +238,7 @@ async function confirmLinksDelete(req, res) {
   const ids = [...new Set(rawIds.filter(id => typeof id === "string" && utils.UUID_REGEX.test(id.trim())).map(id => id.trim()))].slice(0, 500);
 
   if (!all && ids.length === 0) {
-    return res.render("partials/links/dialog/message", {
+    return res.render("partials/dialog_message", {
       layout: false,
       message: "No links selected to delete."
     });
@@ -252,7 +252,7 @@ async function confirmLinksDelete(req, res) {
   const count = await query.link.total(match, params);
 
   if (!count) {
-    return res.render("partials/links/dialog/message", {
+    return res.render("partials/dialog_message", {
       layout: false,
       message: "Could not find any matching links to delete."
     });
@@ -279,7 +279,7 @@ async function confirmLinkBan(req, res) {
       })
     : null;
   if (!link) {
-    return res.render("partials/links/dialog/message", {
+    return res.render("partials/dialog_message", {
       message: "Could not find the link."
     });
   }
@@ -293,7 +293,7 @@ async function confirmUserDelete(req, res) {
   const id = getQueryNumericId(req);
   const user = id !== null ? await query.user.find({ id }) : null;
   if (!user) {
-    return res.render("partials/admin/dialog/message", {
+    return res.render("partials/dialog_message", {
       layout: false,
       message: "Could not find the user."
     });
@@ -309,7 +309,7 @@ async function confirmUserBan(req, res) {
   const id = getQueryNumericId(req);
   const user = id !== null ? await query.user.find({ id }) : null;
   if (!user) {
-    return res.render("partials/admin/dialog/message", {
+    return res.render("partials/dialog_message", {
       layout: false,
       message: "Could not find the user."
     });
@@ -366,7 +366,7 @@ async function editDomainAdmin(req, res) {
   const id = getQueryNumericId(req);
   const domain = id !== null ? await query.domain.find({ id }) : null;
   if (!domain) {
-    return res.render("partials/admin/dialog/message", {
+    return res.render("partials/dialog_message", {
       layout: false,
       message: "Could not find the domain."
     });
@@ -406,7 +406,7 @@ async function confirmDomainBan(req, res) {
   const id = getQueryNumericId(req);
   const domain = id !== null ? await query.domain.find({ id }) : null;
   if (!domain) {
-    return res.render("partials/admin/dialog/message", {
+    return res.render("partials/dialog_message", {
       layout: false,
       message: "Could not find the domain."
     });
@@ -418,6 +418,7 @@ async function confirmDomainBan(req, res) {
     address: domain.address,
     hasUser,
     hasLink,
+    hasChecklist: hasUser || hasLink,
   });
 }
 
@@ -425,7 +426,7 @@ async function confirmDomainDeleteAdmin(req, res) {
   const id = getQueryNumericId(req);
   const domain = id !== null ? await query.domain.find({ id }) : null;
   if (!domain) {
-    return res.render("partials/admin/dialog/message", {
+    return res.render("partials/dialog_message", {
       layout: false,
       message: "Could not find the domain."
     });

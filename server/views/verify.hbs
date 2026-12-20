@@ -20,7 +20,9 @@
         {{> icons/x}}
         Invalid verification. Please try again.
       </h1>
-      <a href="/login">Log in / sign up →</a>
+      {{#unless login_disabled}}
+        <a href="{{site_url}}/login">{{#if disallow_registration}}Log in{{else}}Log in / sign up{{/if}} →</a>
+      {{/unless}}
     {{/if}}
   </section>
 </main>

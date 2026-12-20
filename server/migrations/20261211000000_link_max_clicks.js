@@ -1,3 +1,5 @@
+const { dropColumnSafe } = require("../utils/migrations");
+
 /**
  * @param { import("knex").Knex } knex
  * @returns { Promise<void> }
@@ -18,9 +20,7 @@ async function up(knex) {
 async function down(knex) {
   const hasColumn = await knex.schema.hasColumn("links", "max_clicks");
   if (hasColumn) {
-    await knex.schema.alterTable("links", (table) => {
-      table.dropColumn("max_clicks");
-    });
+    await dropColumnSafe(knex, "links", "max_clicks");
   }
 }
 

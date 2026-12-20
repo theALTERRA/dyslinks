@@ -22,31 +22,42 @@ module.exports = {
         port: env.DB_PORT,
         password: env.DB_PASSWORD,
         ssl: env.DB_SSL ? (isMySQL ? {} : true) : false,
+        ...(isMySQL && { timezone: "Z" }),
       },
-  ...(isSQLite && {
-    pool: {
-      min: 1,
-      max: 1,
-      afterCreate(conn, done) {
-        try {
-          if (typeof conn.pragma === "function") {
-            conn.pragma("foreign_keys = ON");
-            conn.pragma("busy_timeout = 5000");
-            done(null, conn);
-          } else if (typeof conn.run === "function") {
-            conn.run("PRAGMA foreign_keys = ON", err => {
-              if (err) return done(err, conn);
-              conn.run("PRAGMA busy_timeout = 5000", err2 => done(err2, conn));
-            });
-          } else {
-            done(null, conn);
-          }
-        } catch (err) {
-          done(err, conn);
+  ...(isSQLite
+    ? {
+        pool: {
+          min: 1,
+          max: 1,
+          afterCreate(conn, done) {
+            try {
+              if (typeof conn.pragma === "function") {
+                conn.pragma("foreign_keys = ON");
+                conn.pragma("busy_timeout = 5000");
+                done(null, conn);
+              } else if (typeof conn.run === "function") {
+                conn.run("PRAGMA foreign_keys = ON", err => {
+                  if (err) return done(err, conn);
+                  conn.run("PRAGMA busy_timeout = 5000", err2 => done(err2, conn));
+                });
+              } else {
+                done(null, conn);
+              }
+            } catch (err) {
+              done(err, conn);
+            }
+          },
+        },
+      }
+    : isMySQL
+      ? {
+          pool: {
+            afterCreate(conn, done) {
+              conn.query("SET time_zone = '+00:00'", err => done(err, conn));
+            },
+          },
         }
-      },
-    },
-  }),
+      : {}),
   useNullAsDefault: true,
   migrations: {
     tableName: "knex_migrations",

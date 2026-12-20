@@ -1,4 +1,5 @@
 const crypto = require("node:crypto");
+const { dropColumnSafe, getDialect, hasIndex } = require("../utils/migrations");
 
 function hashApiKey(rawKey) {
   return "sha256:" + crypto.createHash("sha256").update(String(rawKey)).digest("hex");
@@ -26,14 +27,10 @@ async function up(knex) {
     });
   }
 
-  const { driverName } = knex.client;
-  const isMySQL = driverName === "mysql" || driverName === "mysql2";
+  const { isMySQL } = getDialect(knex);
 
   if (isMySQL) {
-    const [indexes] = await knex.raw(
-      "SHOW INDEX FROM users WHERE Key_name = 'users_oidc_issuer_sub_unique'"
-    );
-    if (!Array.isArray(indexes) || indexes.length === 0) {
+    if (!(await hasIndex(knex, "users", "users_oidc_issuer_sub_unique"))) {
       await knex.raw(
         "CREATE UNIQUE INDEX users_oidc_issuer_sub_unique ON users (oidc_issuer, oidc_sub)"
       );
@@ -64,27 +61,21 @@ async function up(knex) {
  * @returns { Promise<void> }
  */
 async function down(knex) {
-  const { driverName } = knex.client;
-  const isMySQL = driverName === "mysql" || driverName === "mysql2";
+  const { isMySQL } = getDialect(knex);
 
   if (isMySQL) {
-    const [indexes] = await knex.raw(
-      "SHOW INDEX FROM users WHERE Key_name = 'users_oidc_issuer_sub_unique'"
-    );
-    if (Array.isArray(indexes) && indexes.length > 0) {
+    if (await hasIndex(knex, "users", "users_oidc_issuer_sub_unique")) {
       await knex.raw("DROP INDEX users_oidc_issuer_sub_unique ON users");
     }
   } else {
     await knex.raw("DROP INDEX IF EXISTS users_oidc_issuer_sub_unique;");
   }
 
-  const hasOidcIssuer = await knex.schema.hasColumn("users", "oidc_issuer");
-  const hasOidcSub = await knex.schema.hasColumn("users", "oidc_sub");
-  if (hasOidcIssuer || hasOidcSub) {
-    await knex.schema.alterTable("users", (table) => {
-      if (hasOidcIssuer) table.dropColumn("oidc_issuer");
-      if (hasOidcSub) table.dropColumn("oidc_sub");
-    });
+  if (await knex.schema.hasColumn("users", "oidc_issuer")) {
+    await dropColumnSafe(knex, "users", "oidc_issuer");
+  }
+  if (await knex.schema.hasColumn("users", "oidc_sub")) {
+    await dropColumnSafe(knex, "users", "oidc_sub");
   }
 }
 

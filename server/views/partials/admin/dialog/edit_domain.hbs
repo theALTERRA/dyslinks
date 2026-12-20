@@ -6,9 +6,7 @@
     </p>
     <form
       id="edit-domain-admin-form"
-      hx-patch="/api/domains/admin/{id}"
-      hx-ext="path-params"
-      hx-vals='{"id":"{{id}}"}'
+      hx-patch="/api/domains/admin/{{id}}"
       hx-target="closest .content"
       hx-swap="outerHTML"
       hx-indicator="closest .content"

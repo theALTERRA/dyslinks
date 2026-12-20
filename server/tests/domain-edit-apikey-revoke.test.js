@@ -416,7 +416,7 @@ test("API key revocation: one-key-at-a-time lifecycle, confirmation dialog, CSRF
   const settingsNoKeyHtml = await settingsNoKeyRes.text();
   assert.match(settingsNoKeyHtml, /Generate key/);
   assert.doesNotMatch(settingsNoKeyHtml, /Revoke key/);
-  assert.match(settingsNoKeyHtml, /<dialog id="apikey-dialog" class="dialog" closedby="any">/);
+  assert.match(settingsNoKeyHtml, /<dialog id="apikey-dialog" class="dialog"[^>]*closedby="any">/);
   // Ensure apikey-dialog is placed after </section> of apikey-wrapper
   assert.ok(
     settingsNoKeyHtml.indexOf('id="apikey-wrapper"') < settingsNoKeyHtml.indexOf('id="apikey-dialog"'),

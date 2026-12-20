@@ -33,7 +33,11 @@ async function add(params, { incrementLink = false } = {}) {
         const createdAt = utils.dateToUTC(now);
 
         if (incrementLink) {
-          await trx("links").where("id", data.link_id).increment("visit_count", 1);
+          const updated = await trx("links").where("id", data.link_id).increment("visit_count", 1);
+          if (!updated) return null;
+        } else {
+          const exists = await trx("links").select("id").where("id", data.link_id).first();
+          if (!exists) return null;
         }
 
         const selectQuery = trx("visits").where({
@@ -90,6 +94,9 @@ async function add(params, { incrementLink = false } = {}) {
         return visit;
       });
     } catch (err) {
+      if (utils.isForeignKeyError(err)) {
+        return null;
+      }
       if (utils.isUniqueConstraintError(err) && attempt < 2) {
         continue;
       }

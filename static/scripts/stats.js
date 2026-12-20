@@ -30,7 +30,7 @@ function getChartTheme() {
     accentRgb: isDark ? "139, 124, 248" : "124, 107, 246",
     tooltipBg: isDark ? "rgba(25, 25, 34, 0.96)" : "rgba(255, 255, 255, 0.96)",
     tooltipTitle: isDark ? "#f4f4f5" : "#18181b",
-    tooltipBody: isDark ? "#a69bff" : "#7c6bf6",
+    tooltipBody: isDark ? "#a69bff" : "#5b46d9",
     tooltipBorder: isDark ? "#2c2c38" : "#e4e4e7",
     tickColor: isDark ? "#8e8e9a" : "#71717a",
     gridColor: isDark ? "rgba(34, 34, 41, 0.85)" : "rgba(228, 228, 231, 0.75)",
@@ -371,7 +371,6 @@ function updateChartsPeriod(period) {
 
 function updateChartsTheme() {
   const theme = getChartTheme();
-  const tooltipOpts = getTooltipOptions(theme);
 
   if (dyslinksCharts.visits) {
     const chart = dyslinksCharts.visits;
@@ -379,7 +378,7 @@ function updateChartsTheme() {
     ds.backgroundColor = createVisitsGradient(chart.canvas, theme);
     ds.borderColor = theme.accent;
     ds.pointBackgroundColor = theme.accent;
-    chart.options.plugins.tooltip = tooltipOpts;
+    chart.options.plugins.tooltip = getTooltipOptions(theme);
     chart.options.scales.y.grid.color = theme.gridColor;
     chart.options.scales.y.ticks.color = theme.tickColor;
     chart.options.scales.x.grid.color = theme.gridColor;
@@ -395,7 +394,7 @@ function updateChartsTheme() {
     ds.backgroundColor = `rgba(${theme.accentRgb}, 0.72)`;
     ds.borderColor = theme.accent;
     ds.hoverBackgroundColor = `rgba(${theme.accentRgb}, 0.92)`;
-    chart.options.plugins.tooltip = tooltipOpts;
+    chart.options.plugins.tooltip = getTooltipOptions(theme);
     chart.options.scales.x.grid.color = theme.gridColor;
     chart.options.scales.x.ticks.color = theme.tickColor;
     chart.options.scales.y.ticks.color = theme.tickColor;
@@ -814,6 +813,23 @@ window.addEventListener("dyslinks:themechange", function () {
     updateChartsTheme();
   }
 });
+
+// update doughnut legend position when crossing mobile/desktop breakpoint
+if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+  const mobileLegendQuery = window.matchMedia("(max-width: 640px)");
+  const syncReferrersLegend = function () {
+    const chart = dyslinksCharts.referrers;
+    if (!chart || !chart.options?.plugins?.legend) return;
+    const nextPos = mobileLegendQuery.matches ? "bottom" : "left";
+    if (chart.options.plugins.legend.position !== nextPos) {
+      chart.options.plugins.legend.position = nextPos;
+      chart.update("none");
+    }
+  };
+  if (typeof mobileLegendQuery.addEventListener === "function") {
+    mobileLegendQuery.addEventListener("change", syncReferrersLegend);
+  }
+}
 
 // Strict-CSP HTMX hooks & delegated stats UI listeners
 document.addEventListener("htmx:configRequest", function (evt) {

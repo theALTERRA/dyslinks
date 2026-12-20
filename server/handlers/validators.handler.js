@@ -11,6 +11,18 @@ const utils = require("../utils");
 const env = require("../env");
 
 const dnsLookup = promisify(dns.lookup);
+const DNS_LOOKUP_TIMEOUT_MS = 3000;
+
+function dnsLookupWithTimeout(host, options, timeoutMs = DNS_LOOKUP_TIMEOUT_MS) {
+  let timer;
+  return Promise.race([
+    dnsLookup(host, options),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("DNS lookup timed out")), timeoutMs);
+      if (typeof timer.unref === "function") timer.unref();
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
 
 const checkUser = (value, { req }) => !!req.user;
 const sanitizeCheckbox = value => {
@@ -393,6 +405,7 @@ const editLink = [
     emptyMessage: "Custom URL is missing.",
   }),
   expireInField(),
+  booleanField("clear_expire_in"),
   maxClicksField(),
   body("description")
     .optional({ values: "falsy" })
@@ -659,14 +672,24 @@ const newPassword = [
     .withMessage("Passwords don't match."),
 ];
 
-const deleteUser = [
-  passwordField("password", { withLengthMessage: false })
-    .custom(async (password, { req }) => {
-      const isMatch = await bcrypt.compare(password, req.user.password);
-      if (!isMatch) return Promise.reject();
-    })
-    .withMessage("Password is not correct.")
-];
+const deleteUser = env.DISALLOW_LOGIN_FORM
+  ? [
+      body("confirm_email", "Email does not match your account.")
+        .exists({ values: "falsy" })
+        .isString()
+        .bail()
+        .trim()
+        .custom((email, { req }) => email.toLowerCase() === String(req.user?.email || "").toLowerCase())
+        .withMessage("Email does not match your account."),
+    ]
+  : [
+      passwordField("password", { withLengthMessage: false })
+        .custom(async (password, { req }) => {
+          const isMatch = await bcrypt.compare(password, req.user.password);
+          if (!isMatch) return Promise.reject();
+        })
+        .withMessage("Password is not correct."),
+    ];
 
 const deleteUserByAdmin = [intIdParam()];
 
@@ -715,7 +738,7 @@ async function bannedHost(domain) {
 
   let records = [];
   try {
-    records = await dnsLookup(lookupHost, { all: true });
+    records = await dnsLookupWithTimeout(lookupHost, { all: true });
   } catch {
     return;
   }
@@ -769,7 +792,6 @@ module.exports = {
   bulkDeleteLinks,
   changeEmail,
   changePassword,
-  checkUser,
   createAdmin,
   createLink,
   createUser,

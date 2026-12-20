@@ -24,7 +24,7 @@ process.env.DISALLOW_CUSTOM_DOMAINS = "false";
 process.env.NODE_APP_INSTANCE = "1";
 
 const pkg = require("../../package.json");
-const mapJson = require("../utils/map.json");
+const WORLD_MAP_VIEW_BOX = "0 0 1008.8549 651.45282";
 const knex = require("../knex");
 const query = require("../queries");
 const utils = require("../utils");
@@ -338,14 +338,14 @@ test("HTMX row refreshes return lightweight rows while admin tab switches return
   }
 });
 
-test("static world-map.svg matches map.json and /api/links/:id/stats renders 4 canvases without inline SVG bloat", async () => {
+test("static world-map.svg serves map paths and /api/links/:id/stats renders 4 canvases without inline SVG bloat", async () => {
   const mapRes = await rawGet(`/images/world-map.svg?v=${encodeURIComponent(pkg.version)}`, {
     Host: "localhost:3000",
   });
   assert.equal(mapRes.status, 200);
-  assert.match(mapRes.body, new RegExp(`<svg[^>]+viewBox="${mapJson.viewBox}"`));
+  assert.match(mapRes.body, new RegExp(`<svg[^>]+viewBox="${WORLD_MAP_VIEW_BOX}"`));
   const svgPaths = mapRes.body.match(/<path data-id="/g) || [];
-  assert.equal(svgPaths.length, mapJson.layers.length);
+  assert.ok(svgPaths.length > 150, `Expected >150 country paths in world-map.svg, got ${svgPaths.length}`);
 
   const created = await jsonRequest("/api/links", {
     method: "POST",

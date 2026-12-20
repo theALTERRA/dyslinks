@@ -9,9 +9,7 @@
       <button
         type="button"
         class="danger confirm"
-        hx-delete="/api/domains/{id}"
-        hx-ext="path-params"
-        hx-vals='{"id":{{json id}} }'
+        hx-delete="/api/domains/{{id}}"
         hx-target="closest .content"
         hx-swap="none"
         hx-indicator="closest .content"

@@ -230,10 +230,6 @@ async function shutdown(signal) {
 
   let exitCode = 0;
   try {
-    if (cron && typeof cron.stop === "function") {
-      cron.stop();
-    }
-
     if (server) {
       await new Promise((resolve) => {
         server.close(() => resolve());
@@ -243,8 +239,14 @@ async function shutdown(signal) {
       });
     }
 
+    if (cron && typeof cron.stop === "function") {
+      await cron.stop();
+    }
+
+    // Drain BullMQ / inline visit workers before closing Redis and Knex
+    await queues.visit.close();
+
     await Promise.allSettled([
-      queues.visit.close(),
       redis.close(),
       knex.destroy(),
     ]);

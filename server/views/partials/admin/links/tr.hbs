@@ -21,7 +21,7 @@
               hx-get="/api/users/admin"
               hx-target="closest .table-card"
               hx-swap="outerHTML"
-              hx-sync="this:replace"
+              hx-sync="closest .table-card:replace"
               hx-indicator="closest .table-card"
               hx-vals='{"search":{{json email}} }'
               data-action="set-tab" data-tab-target="tab-users"
@@ -38,7 +38,7 @@
                 hx-get="/api/links/admin"
                 hx-target="closest .table-card"
                 hx-swap="outerHTML"
-                hx-sync="this:replace"
+                hx-sync="closest .table-card:replace"
                 hx-indicator="closest .table-card"
                 hx-vals='{"user":{{json email}} }'
               >view links</button>)</span>
@@ -52,7 +52,7 @@
               hx-get="/api/links/admin"
               hx-target="closest .table-card"
               hx-swap="outerHTML"
-              hx-sync="this:replace"
+              hx-sync="closest .table-card:replace"
               hx-indicator="closest .table-card"
               hx-vals='{"anonymous":"true"}'
             >
@@ -90,7 +90,7 @@
           hx-get="/api/links/admin"
           hx-target="closest .table-card"
           hx-swap="outerHTML"
-          hx-sync="this:replace"
+          hx-sync="closest .table-card:replace"
           hx-vals='{"domain":{{json domain}} }'
           hx-indicator="closest .table-card"
         >{{domain}}</button>

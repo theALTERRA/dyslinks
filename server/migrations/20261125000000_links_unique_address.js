@@ -1,3 +1,5 @@
+const { getDialect, hasIndex } = require("../utils/migrations");
+
 /**
  * Enforces uniqueness of (address, domain_id) on the links table across
  * SQLite, PostgreSQL, and MySQL/MariaDB, including when domain_id IS NULL
@@ -7,8 +9,7 @@
  * @returns { Promise<void> }
  */
 async function up(knex) {
-  const { driverName } = knex.client;
-  const isMySQL = driverName === "mysql" || driverName === "mysql2";
+  const { isMySQL } = getDialect(knex);
 
   if (isMySQL) {
     const hasCol = await knex.schema.hasColumn("links", "domain_id_key");
@@ -18,10 +19,7 @@ async function up(knex) {
       );
     }
 
-    const [indexes] = await knex.raw(
-      "SHOW INDEX FROM links WHERE Key_name = 'links_address_domain_id_unique'"
-    );
-    if (!Array.isArray(indexes) || indexes.length === 0) {
+    if (!(await hasIndex(knex, "links", "links_address_domain_id_unique"))) {
       await knex.raw(
         "CREATE UNIQUE INDEX links_address_domain_id_unique ON links (address, domain_id_key)"
       );
@@ -43,14 +41,10 @@ async function up(knex) {
  * @returns { Promise<void> }
  */
 async function down(knex) {
-  const { driverName } = knex.client;
-  const isMySQL = driverName === "mysql" || driverName === "mysql2";
+  const { isMySQL } = getDialect(knex);
 
   if (isMySQL) {
-    const [indexes] = await knex.raw(
-      "SHOW INDEX FROM links WHERE Key_name = 'links_address_domain_id_unique'"
-    );
-    if (Array.isArray(indexes) && indexes.length > 0) {
+    if (await hasIndex(knex, "links", "links_address_domain_id_unique")) {
       await knex.raw("DROP INDEX links_address_domain_id_unique ON links");
     }
 

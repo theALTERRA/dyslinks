@@ -250,7 +250,9 @@ async function createAdminUser(req, res) {
           ? req.headers["x-bootstrap-secret"]
           : "";
     if (!utils.timingSafeStringEqual(provided, env.ADMIN_BOOTSTRAP_SECRET)) {
-      throw new CustomError("Invalid bootstrap secret.", 403);
+      const error = "Invalid bootstrap secret.";
+      res.locals.errors = { bootstrap_secret: error };
+      throw new CustomError(error, 403);
     }
   }
 
@@ -634,7 +636,7 @@ async function changeEmailRequest(req, res) {
     );
     
     if (updatedUser) {
-      mail.changeEmail({ ...updatedUser, email }).catch((error) => {
+      mail.changeEmail(updatedUser).catch((error) => {
         console.error("Send change-email verification error:\n", error);
       });
     }

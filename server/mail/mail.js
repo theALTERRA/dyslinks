@@ -136,9 +136,24 @@ function renderTextTemplate(template, replacements) {
   return template.replace(/{{(\w+)}}/g, (_, key) => replacements[key] ?? "");
 }
 
+function getMailFrom() {
+  const from = (env.MAIL_FROM || env.MAIL_USER || "").trim();
+  if (!from) {
+    throw new Error("Attempting to send email but neither MAIL_FROM nor MAIL_USER is configured.");
+  }
+  return from;
+}
+
+function requireToken(value, label) {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error(`Missing ${label} token for email.`);
+  }
+  return encodeURIComponent(value);
+}
+
 function buildVerificationEmail(user, overrides = {}) {
   const meta = resolveSiteMeta(overrides);
-  const encodedToken = encodeURIComponent(user.verification_token);
+  const encodedToken = requireToken(user?.verification_token, "verification");
   const actionUrl = `${meta.siteUrl}/verify/${encodedToken}`;
   const displayUrl = `${meta.cleanDomain}/verify/${encodedToken}`;
   const safeDomain = escapeHtml(meta.cleanDomain);
@@ -146,9 +161,7 @@ function buildVerificationEmail(user, overrides = {}) {
   return {
     subject: "Verify your account",
     text: renderTextTemplate(verifyMailText, {
-      verification: encodedToken,
       domain: meta.cleanDomain,
-      site_name: meta.siteName,
       action_url: actionUrl
     }),
     html: renderEmailTemplate({
@@ -168,7 +181,7 @@ function buildVerificationEmail(user, overrides = {}) {
 
 function buildChangeEmail(user, overrides = {}) {
   const meta = resolveSiteMeta(overrides);
-  const encodedToken = encodeURIComponent(user.change_email_token);
+  const encodedToken = requireToken(user?.change_email_token, "change-email");
   const actionUrl = `${meta.siteUrl}/verify-email/${encodedToken}`;
   const displayUrl = `${meta.cleanDomain}/verify-email/${encodedToken}`;
   const safeDomain = escapeHtml(meta.cleanDomain);
@@ -176,9 +189,7 @@ function buildChangeEmail(user, overrides = {}) {
   return {
     subject: "Verify your new email address",
     text: renderTextTemplate(changeEmailText, {
-      verification: encodedToken,
       domain: meta.cleanDomain,
-      site_name: meta.siteName,
       action_url: actionUrl
     }),
     html: renderEmailTemplate({
@@ -198,7 +209,7 @@ function buildChangeEmail(user, overrides = {}) {
 
 function buildResetPasswordEmail(user, overrides = {}) {
   const meta = resolveSiteMeta(overrides);
-  const encodedToken = encodeURIComponent(user.reset_password_token);
+  const encodedToken = requireToken(user?.reset_password_token, "reset-password");
   const actionUrl = `${meta.siteUrl}/reset-password/${encodedToken}`;
   const displayUrl = `${meta.cleanDomain}/reset-password/${encodedToken}`;
   const safeDomain = escapeHtml(meta.cleanDomain);
@@ -206,9 +217,7 @@ function buildResetPasswordEmail(user, overrides = {}) {
   return {
     subject: "Reset your password",
     text: renderTextTemplate(resetMailText, {
-      resetpassword: encodedToken,
       domain: meta.cleanDomain,
-      site_name: meta.siteName,
       action_url: actionUrl
     }),
     html: renderEmailTemplate({
@@ -274,7 +283,7 @@ async function verification(user) {
 
   const email = buildVerificationEmail(user);
   const mail = await transporter.sendMail({
-    from: env.MAIL_FROM || env.MAIL_USER,
+    from: getMailFrom(),
     to: user.email,
     ...email
   });
@@ -291,7 +300,7 @@ async function changeEmail(user) {
 
   const email = buildChangeEmail(user);
   const mail = await transporter.sendMail({
-    from: env.MAIL_FROM || env.MAIL_USER,
+    from: getMailFrom(),
     to: user.change_email_address,
     ...email
   });
@@ -308,7 +317,7 @@ async function resetPasswordToken(user) {
 
   const email = buildResetPasswordEmail(user);
   const mail = await transporter.sendMail({
-    from: env.MAIL_FROM || env.MAIL_USER,
+    from: getMailFrom(),
     to: user.email,
     ...email
   });
@@ -330,7 +339,7 @@ async function sendReportEmail(link) {
 
   const email = buildReportEmail(link);
   const mail = await transporter.sendMail({
-    from: env.MAIL_FROM || env.MAIL_USER,
+    from: getMailFrom(),
     to: env.REPORT_EMAIL,
     ...email
   });
@@ -344,11 +353,15 @@ async function emailChangedNotice(oldEmail, newEmail) {
   if (!env.MAIL_ENABLED || !oldEmail) return;
 
   const email = buildEmailChangedNotice(newEmail);
-  await transporter.sendMail({
-    from: env.MAIL_FROM || env.MAIL_USER,
+  const mail = await transporter.sendMail({
+    from: getMailFrom(),
     to: oldEmail,
     ...email
   });
+
+  if (!mail.accepted.length) {
+    throw new CustomError("Couldn't send email-changed notice.");
+  }
 }
 
 module.exports = {
@@ -357,7 +370,6 @@ module.exports = {
   verification,
   resetPasswordToken,
   sendReportEmail,
-  renderEmailTemplate,
   buildVerificationEmail,
   buildChangeEmail,
   buildResetPasswordEmail,

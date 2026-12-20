@@ -36,16 +36,7 @@
           autocomplete="new-password"
           {{#if errors.password}}aria-invalid="true" aria-describedby="create-user-password-error"{{/if}}
         />
-        <button
-          type="button"
-          class="password-toggle"
-          data-action="toggle-password"
-          aria-label="Show password"
-          aria-pressed="false"
-        >
-          <span class="icon-show">{{> icons/eye}}</span>
-          <span class="icon-hide">{{> icons/eye_off}}</span>
-        </button>
+        {{> password_toggle}}
       </div>
       {{#if errors.password}}<p id="create-user-password-error" class="error" role="alert">{{errors.password}}</p>{{/if}}
     </div>

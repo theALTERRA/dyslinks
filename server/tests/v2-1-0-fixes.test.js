@@ -5,7 +5,6 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const bcrypt = require("bcryptjs");
 const knexLib = require("knex");
 
@@ -100,44 +99,7 @@ async function jsonRequest(pathname, options = {}) {
   return { status: res.status, headers: res.headers, text, json };
 }
 
-function buildCleanChildEnv(extraEnv = {}) {
-  const clean = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (
-      /^(DYSLINKS_|NODE_ENV|JWT_SECRET|DB_|REDIS_|MAIL_|OIDC_|TRUST_|PORT|DEFAULT_DOMAIN|LINK_|DISALLOW_|ENABLE_RATE_LIMIT|ALLOWED_CUSTOM_PROTOCOLS|ADMIN_BOOTSTRAP_SECRET|REPORT_EMAIL|CONTACT_EMAIL|NODE_APP_INSTANCE|DOTENV_)/.test(
-        k
-      )
-    ) {
-      continue;
-    }
-    clean[k] = v;
-  }
-  clean.DYSLINKS_DISABLE_DOTENV = "true";
-  for (const [k, v] of Object.entries(extraEnv)) {
-    if (v === undefined) delete clean[k];
-    else clean[k] = String(v);
-  }
-  return clean;
-}
-
-function runIsolatedNode(script, extraEnv = {}, extraArgs = []) {
-  return new Promise((resolve, reject) => {
-    const args = extraArgs.length > 0 ? ["-e", script, "--", ...extraArgs] : ["-e", script];
-    const child = spawn(process.execPath, args, {
-      cwd: repoRoot,
-      env: buildCleanChildEnv(extraEnv),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
-    child.on("error", reject);
-    child.on("exit", (code) => {
-      resolve({ code, stdout, stderr });
-    });
-  });
-}
+const { buildCleanChildEnv, runIsolatedNode } = require("./helpers");
 
 async function createAndAuthUser(email, password, role = "USER") {
   const createRes = await jsonRequest("/api/users/admin", {
@@ -1086,12 +1048,12 @@ test("13. Invalid edit UUIDs do not crash; /a+bc returns 404 (not abc); /abc+ re
   assert.match(infoHtml.body, /https:\/\/example\.com\/abc-dest/);
 });
 
-test("14. generateId skips preservedURLs; addProtocol preserves RFC 3986 schemes; ALLOWED_CUSTOM_PROTOCOLS=''; unreadable _FILE throws; --development uses devDefault", async () => {
+test("14. generateRandomSlug skips preservedURLs; addProtocol preserves RFC 3986 schemes; ALLOWED_CUSTOM_PROTOCOLS=''; unreadable _FILE throws; --development uses devDefault", async () => {
   // 14a. utils.addProtocol preserves custom RFC 3986 scheme
   assert.equal(utils.addProtocol("my-app://open"), "my-app://open");
   assert.equal(utils.addProtocol("example.com/path"), "http://example.com/path");
 
-  // 14b. utils.generateId skips preservedURLs
+  // 14b. utils.generateRandomSlug skips preservedURLs
   const genIdCheck = await runIsolatedNode(
     `
     const assert = require("node:assert/strict");
@@ -1108,11 +1070,8 @@ test("14. generateId skips preservedURLs; addProtocol preserves RFC 3986 schemes
     const utils = require("./server/utils");
     (async () => {
       try {
-        const lookedUp = [];
-        const fakeQuery = { link: { find: async ({ address }) => { lookedUp.push(address); return null; } } };
-        const id = await utils.generateId(fakeQuery, null);
-        assert.equal(id, "safe99");
-        assert.deepEqual(lookedUp, ["safe99"]);
+        const slug = utils.generateRandomSlug();
+        assert.equal(slug, "safe99");
       } finally {
         await knex.destroy();
       }
@@ -1126,7 +1085,7 @@ test("14. generateId skips preservedURLs; addProtocol preserves RFC 3986 schemes
       REDIS_ENABLED: "false",
     }
   );
-  assert.equal(genIdCheck.code, 0, `generateId check failed: ${genIdCheck.stderr}`);
+  assert.equal(genIdCheck.code, 0, `generateRandomSlug check failed: ${genIdCheck.stderr}`);
 
   // 14c. ALLOWED_CUSTOM_PROTOCOLS="" disables custom protocols
   const disabledProtoCheck = await runIsolatedNode(
@@ -1390,16 +1349,30 @@ test("16. queues/visit.js atomically increments visit_count and hourly visits ro
   const linkRow = await knex("links").where({ uuid: created.json.id }).first();
   assert.equal(linkRow.visit_count, 0);
 
-  // Run visit processor twice directly
-  for (let i = 0; i < 2; i++) {
-    await visitProcessor({
-      data: {
-        userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
-        country: "US",
-        referrer: "https://news.example.org/story",
-        link: { id: linkRow.id, user_id: linkRow.user_id },
-      },
-    });
+  // Run visit processor twice under a frozen mid-hour clock so both hits land in one bucket
+  const RealDate = global.Date;
+  const fixedMs = RealDate.UTC(2026, 5, 15, 14, 30, 0);
+  global.Date = class FixedDate extends RealDate {
+    constructor(...args) {
+      super(...(args.length === 0 ? [fixedMs] : args));
+    }
+    static now() {
+      return fixedMs;
+    }
+  };
+  try {
+    for (let i = 0; i < 2; i++) {
+      await visitProcessor({
+        data: {
+          userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
+          country: "US",
+          referrer: "https://news.example.org/story",
+          link: { id: linkRow.id, user_id: linkRow.user_id },
+        },
+      });
+    }
+  } finally {
+    global.Date = RealDate;
   }
 
   const updatedLink = await knex("links").where({ id: linkRow.id }).first();
@@ -1622,29 +1595,24 @@ test("17. Auth hardening: verify rejects banned users, /logout never loops for b
   assert.equal(revokedKeyRes.status, 401);
 });
 
-test("18. docs/api/generate.js smoke check: produces index.html, redoc.js, and v2.1.0 OpenAPI api.json with has_apikey", async () => {
-  const staticDir = path.join(repoRoot, "docs/api/static");
-  const existedBefore = fs.existsSync(staticDir);
+test("18. docs/api/generate.js smoke check: produces index.html, redoc.js, and OpenAPI api.json with has_apikey", async () => {
+  const staticDir = path.join(tmpDir, "api-docs-static");
 
-  try {
-    const genRes = await runIsolatedNode(`require("./docs/api/generate.js");`);
-    assert.equal(genRes.code, 0, `docs/api/generate.js failed: ${genRes.stderr}`);
+  const genRes = await runIsolatedNode(`require("./docs/api/generate.js");`, {
+    DYSLINKS_DOCS_OUT_DIR: staticDir,
+  });
+  assert.equal(genRes.code, 0, `docs/api/generate.js failed: ${genRes.stderr}`);
 
-    const indexHtml = fs.readFileSync(path.join(staticDir, "index.html"), "utf8");
-    assert.match(indexHtml, /<redoc spec-url="api\.json"><\/redoc>/);
-    assert.match(indexHtml, /<script type="module" src="redoc\.js"><\/script>/);
-    assert.equal(fs.existsSync(path.join(staticDir, "redoc.js")), true);
+  const indexHtml = fs.readFileSync(path.join(staticDir, "index.html"), "utf8");
+  assert.match(indexHtml, /<redoc spec-url="api\.json"><\/redoc>/);
+  assert.match(indexHtml, /<script type="module" src="redoc\.js"><\/script>/);
+  assert.equal(fs.existsSync(path.join(staticDir, "redoc.js")), true);
 
-    const pkg = require("../../package.json");
-    const apiJson = JSON.parse(fs.readFileSync(path.join(staticDir, "api.json"), "utf8"));
-    assert.equal(apiJson.info.version, pkg.version);
-    assert.ok(apiJson.components?.schemas?.User?.properties?.has_apikey, "Expected User.properties.has_apikey");
-    assert.equal("apikey" in (apiJson.components?.schemas?.User?.properties || {}), false, "User.properties.apikey must not exist");
-  } finally {
-    if (!existedBefore) {
-      fs.rmSync(staticDir, { recursive: true, force: true });
-    }
-  }
+  const pkg = require("../../package.json");
+  const apiJson = JSON.parse(fs.readFileSync(path.join(staticDir, "api.json"), "utf8"));
+  assert.equal(apiJson.info.version, pkg.version);
+  assert.ok(apiJson.components?.schemas?.User?.properties?.has_apikey, "Expected User.properties.has_apikey");
+  assert.equal("apikey" in (apiJson.components?.schemas?.User?.properties || {}), false, "User.properties.apikey must not exist");
 });
 
 test("19. Non-HTMX HTML POST /api/links/:id/protected renders full layout with Continue to link", async () => {

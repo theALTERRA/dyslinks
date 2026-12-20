@@ -1,3 +1,30 @@
+const CHUNK_SIZE = 500;
+
+/**
+ * Split an array into slices of at most `size` elements.
+ */
+function chunkArray(items, size = CHUNK_SIZE) {
+  const chunks = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
+/**
+ * Prefix unprefixed column keys in `match` with `<tableName>.`.
+ */
+function normalizeMatchColumns(match, tableName, columns) {
+  const newMatch = { ...match };
+  for (const col of columns) {
+    if (Object.hasOwn(newMatch, col) && newMatch[col] !== undefined) {
+      newMatch[`${tableName}.${col}`] = newMatch[col];
+      delete newMatch[col];
+    }
+  }
+  return newMatch;
+}
+
 /**
  * Return true if `match` contains only plain scalar values on unprefixed column names.
  */
@@ -39,7 +66,10 @@ function parsePositiveInt32(value) {
 }
 
 module.exports = {
+  CHUNK_SIZE,
+  chunkArray,
   isPlainScalarMatch,
   matchesCachedRecord,
+  normalizeMatchColumns,
   parsePositiveInt32,
 };

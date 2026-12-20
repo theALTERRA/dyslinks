@@ -20,6 +20,5 @@ function whereLikeEscaped(qb, columnOrRaw, value) {
 }
 
 module.exports = {
-  escapeLike,
   whereLikeEscaped,
 };

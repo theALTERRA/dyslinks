@@ -182,17 +182,7 @@
                   aria-invalid="{{#if errors.password}}true{{else}}false{{/if}}"
                   {{#if errors.password}}aria-describedby="password-error"{{else}}disabled{{/if}}
                 />
-                <button
-                  type="button"
-                  class="password-toggle"
-                  data-action="toggle-password"
-                  aria-label="Show password"
-                  aria-pressed="false"
-                  {{#unless errors.password}}disabled{{/unless}}
-                >
-                  <span class="icon-show">{{> icons/eye}}</span>
-                  <span class="icon-hide">{{> icons/eye_off}}</span>
-                </button>
+                {{#if errors.password}}{{> password_toggle}}{{else}}{{> password_toggle disabled=true}}{{/if}}
               </div>
               {{#if errors.password}}<p id="password-error" class="error" role="alert">{{errors.password}}</p>{{/if}}
             </div>

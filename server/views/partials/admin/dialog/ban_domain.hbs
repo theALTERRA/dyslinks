@@ -3,28 +3,28 @@
   <p>
     Are you sure you want to ban the domain &quot;<b>{{address}}</b>&quot;?
   </p>
-  <div class="ban-checklist">
-    {{#if hasUser}}
-      <label class="checkbox" for="ban-domain-user">
-        <input id="ban-domain-user" name="user" type="checkbox" />
-        Owner
-      </label>
-    {{/if}}
-    {{#if hasLink}}
-      <label class="checkbox" for="ban-domain-links">
-        <input id="ban-domain-links" name="links" type="checkbox" />
-        Links
-      </label>
-    {{/if}}
-  </div>
+  {{#if hasChecklist}}
+    <div class="ban-checklist">
+      {{#if hasUser}}
+        <label class="checkbox" for="ban-domain-user">
+          <input id="ban-domain-user" name="user" type="checkbox" />
+          Owner
+        </label>
+      {{/if}}
+      {{#if hasLink}}
+        <label class="checkbox" for="ban-domain-links">
+          <input id="ban-domain-links" name="links" type="checkbox" />
+          Links
+        </label>
+      {{/if}}
+    </div>
+  {{/if}}
   <div class="buttons">
     <button type="button" data-action="close-dialog" autofocus>Cancel</button>
     <button
       type="button"
       class="danger confirm"
-      hx-post="/api/domains/admin/ban/{id}"
-      hx-ext="path-params"
-      hx-vals='{"id":"{{id}}"}'
+      hx-post="/api/domains/admin/ban/{{id}}"
       hx-target="closest .content"
       hx-swap="none"
       hx-include=".ban-checklist"

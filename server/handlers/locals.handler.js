@@ -130,31 +130,6 @@ async function userSettings(req, res, next) {
   next();
 }
 
-async function user(req, res, next) {
-  const user = req.user;
-  res.locals.user = utils.sanitize.user_view(user);
-  if (user) {
-    const canUseCustomDomains = !env.DISALLOW_CUSTOM_DOMAINS || utils.isAdmin(user);
-    const [ownDomains, availableDomains, usedDomains] = await Promise.all([
-      canUseCustomDomains ? query.domain.get({ user_id: user.id }) : Promise.resolve([]),
-      query.domain.getForUser(user.id, { includeOwn: canUseCustomDomains }),
-      query.domain.getUsedByUser(user.id)
-    ]);
-    res.locals.can_use_custom_domains = canUseCustomDomains;
-    res.locals.domains = ownDomains.map(utils.sanitize.domain);
-    res.locals.shortener_domains = availableDomains.map(utils.sanitize.domain);
-    res.locals.filter_domains = buildFilterDomains(availableDomains, usedDomains);
-    res.locals.user_default_domain = resolveUserDefaultDomain(user, availableDomains);
-  } else {
-    res.locals.can_use_custom_domains = false;
-    res.locals.domains = null;
-    res.locals.shortener_domains = null;
-    res.locals.filter_domains = null;
-    res.locals.user_default_domain = utils.DEFAULT_DOMAIN_CLEAN;
-  }
-  next();
-}
-
 function newPassword(req, res, next) {
   res.locals.reset_password_token = req.body?.reset_password_token;
   next();
@@ -249,7 +224,6 @@ module.exports = {
   noLayout,
   protected,
   resolveUserDefaultDomain,
-  user,
   userBasic,
   userHome,
   userSettings,

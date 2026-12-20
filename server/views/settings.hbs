@@ -11,11 +11,13 @@
       {{> settings/domain/default_domain}}
     {{/if}}
     {{> settings/apikey}}
-    {{> settings/apikey_dialog}}
-    {{> settings/change_password}}
-    {{#if mail_enabled}}
-      {{> settings/change_email}}
-    {{/if}}
+    {{> dialog_frame id="apikey-dialog"}}
+    {{#unless disallow_login_form}}
+      {{> settings/change_password}}
+      {{#if mail_enabled}}
+        {{> settings/change_email}}
+      {{/if}}
+    {{/unless}}
     {{> settings/delete_account}}
   </section>
 </main>

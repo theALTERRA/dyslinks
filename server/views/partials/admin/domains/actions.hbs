@@ -28,6 +28,8 @@
         data-tooltip="{{#if shared}}Stop sharing{{else}}Share with all users{{/if}}"
         hx-post="/api/domains/admin/share/{{id}}"
         hx-swap="none"
+        hx-sync="this:drop"
+        hx-disabled-elt="this"
       >
         {{> icons/globe}}
       </button>

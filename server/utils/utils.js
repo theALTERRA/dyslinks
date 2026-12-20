@@ -1,4 +1,4 @@
-const { differenceInDays, differenceInHours, differenceInMonths, differenceInMilliseconds, subHours, subDays, subMonths, format } = require("date-fns");
+const { differenceInDays, differenceInHours, differenceInMonths, differenceInMilliseconds, subHours, subDays, subMonths } = require("date-fns");
 const { customAlphabet } = require("nanoid");
 const crypto = require("node:crypto");
 const JWT = require("jsonwebtoken");
@@ -77,6 +77,22 @@ function isUniqueConstraintError(err) {
   // SQLite (better-sqlite3 / sqlite3)
   if (err.code === "SQLITE_CONSTRAINT_UNIQUE") return true;
   if (err.code === "SQLITE_CONSTRAINT" && /unique constraint failed/i.test(err.message || "")) {
+    return true;
+  }
+  return false;
+}
+
+function isForeignKeyError(err) {
+  if (!err) return false;
+  // PostgreSQL foreign_key_violation
+  if (err.code === "23503") return true;
+  // MySQL / MariaDB foreign key constraint fails
+  if (err.code === "ER_NO_REFERENCED_ROW" || err.code === "ER_NO_REFERENCED_ROW_2" || err.errno === 1452) {
+    return true;
+  }
+  // SQLite (better-sqlite3 / sqlite3)
+  if (err.code === "SQLITE_CONSTRAINT_FOREIGNKEY") return true;
+  if (err.code === "SQLITE_CONSTRAINT" && /foreign key constraint failed/i.test(err.message || "")) {
     return true;
   }
   return false;
@@ -328,20 +344,6 @@ function generateRandomSlug() {
   throw new CustomError("Could not generate a unique short link.", 500);
 }
 
-async function generateId(query, domain_id) {
-  for (let attempt = 0; attempt < 10; attempt++) {
-    const address = nanoid();
-    if (preservedURLsSet.has(address.toLowerCase())) {
-      continue;
-    }
-    const link = await query.link.find({ address, domain_id });
-    if (!link) {
-      return address;
-    }
-  }
-  throw new CustomError("Could not generate a unique short link.", 500);
-}
-
 const BLOCKED_PROTOCOLS = new Set([
   "javascript:",
   "data:",
@@ -513,14 +515,10 @@ function parseTimestamps(item) {
 function dateToUTC(date) {
   const dateUTC = date instanceof Date ? date.toISOString() : new Date(date).toISOString();
 
-  // format the utc date in 'YYYY-MM-DD hh:mm:ss' for SQLite
-  if (knex.isSQLite) {
+  // format the utc date in 'YYYY-MM-DD HH:mm:ss' for SQLite and MySQL/MariaDB
+  // (MySQL connections are configured with timezone: "Z" and session time_zone = '+00:00')
+  if (knex.isSQLite || knex.isMySQL) {
     return dateUTC.substring(0, 10) + " " + dateUTC.substring(11, 19);
-  }
-  
-  // mysql doesn't save time in utc, so format the date in local timezone instead
-  if (knex.isMySQL) {
-    return format(new Date(date), "yyyy-MM-dd HH:mm:ss");
   }
   
   // return unformatted utc string for postgres
@@ -700,6 +698,7 @@ const sanitize = {
       id: link.uuid,
       relative_created_at: getTimeAgo(timestamps.created_at),
       is_expired: expireDiffMs !== null && expireDiffMs <= 0,
+      has_short_or_expired_expiry: expireDiffMs !== null && expireDiffMs < 60_000,
       relative_expire_in: expireDiffMs !== null && expireDiffMs > 0 ? ms(expireDiffMs, { long: true }) : null,
       edit_expire_in: expireDiffMs !== null && expireDiffMs >= 60_000 ? ms(expireDiffMs, { long: true }) : "",
       max_clicks: link.max_clicks ?? null,
@@ -723,6 +722,7 @@ const sanitize = {
       banned: !!link.banned,
       relative_created_at: getTimeAgo(timestamps.created_at),
       is_expired: expireDiffMs !== null && expireDiffMs <= 0,
+      has_short_or_expired_expiry: expireDiffMs !== null && expireDiffMs < 60_000,
       relative_expire_in: expireDiffMs !== null && expireDiffMs > 0 ? ms(expireDiffMs, { long: true }) : null,
       edit_expire_in: expireDiffMs !== null && expireDiffMs >= 60_000 ? ms(expireDiffMs, { long: true }) : "",
       max_clicks: link.max_clicks ?? null,
@@ -893,7 +893,6 @@ module.exports = {
   DUMMY_BCRYPT_HASH,
   escapeHtml,
   extractLookupHostname,
-  generateId,
   generateRandomPassword,
   generateRandomSlug,
   getCustomCSSFileNames,
@@ -909,6 +908,7 @@ module.exports = {
   IS_LOCAL_DEFAULT_DOMAIN,
   isAdmin,
   isDefaultRequestHost,
+  isForeignKeyError,
   isHashedApiKey,
   isHttpUrl,
   isLocalDomain,
@@ -920,7 +920,6 @@ module.exports = {
   normalizeHostname,
   parseBooleanQuery,
   parseDatetime,
-  parseTimestamps,
   preservedURLs,
   preservedURLsSet,
   registerHandlebarsHelpers,

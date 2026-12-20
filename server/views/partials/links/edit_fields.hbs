@@ -82,6 +82,12 @@
       hx-preserve="true"
       {{#if errors.expire_in}}aria-invalid="true" aria-describedby="edit-expire-in-error-{{id}}"{{/if}}
     />
+    {{#if has_short_or_expired_expiry}}
+      <label class="checkbox clear-expire-checkbox" for="edit-clear-expire-{{id}}">
+        <input id="edit-clear-expire-{{id}}" type="checkbox" name="clear_expire_in" value="true" />
+        <span>Remove expiration</span>
+      </label>
+    {{/if}}
     {{#if errors.expire_in}}<p id="edit-expire-in-error-{{id}}" class="error" role="alert">{{errors.expire_in}}</p>{{/if}}
   </div>
   <div class="field {{#if errors.max_clicks}}error{{/if}}">

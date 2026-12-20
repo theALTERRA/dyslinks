@@ -1,18 +1,6 @@
+const { dropColumnSafe, getDialect, hasIndex } = require("../utils/migrations");
+
 const BANNED_BY_TABLES = ["users", "domains", "hosts", "links"];
-
-function getDialect(knex) {
-  const { driverName } = knex.client;
-  return {
-    isSQLite: driverName === "sqlite3" || driverName === "better-sqlite3",
-    isPostgres: driverName === "pg" || driverName === "pgnative" || driverName === "cockroachdb",
-    isMySQL: driverName === "mysql" || driverName === "mysql2",
-  };
-}
-
-async function hasMySQLIndex(knex, tableName, indexName) {
-  const [rows] = await knex.raw("SHOW INDEX FROM ?? WHERE Key_name = ?", [tableName, indexName]);
-  return Array.isArray(rows) && rows.length > 0;
-}
 
 async function setBannedByOnDelete(knex, tableName, onDeleteSetNull) {
   const { isPostgres, isMySQL } = getDialect(knex);
@@ -109,10 +97,10 @@ async function up(knex) {
   }
 
   if (isMySQL) {
-    if (!(await hasMySQLIndex(knex, "links", "links_uuid_unique"))) {
+    if (!(await hasIndex(knex, "links", "links_uuid_unique"))) {
       await knex.raw("CREATE UNIQUE INDEX links_uuid_unique ON links (uuid)");
     }
-    if (!(await hasMySQLIndex(knex, "domains", "domains_uuid_unique"))) {
+    if (!(await hasIndex(knex, "domains", "domains_uuid_unique"))) {
       await knex.raw("CREATE UNIQUE INDEX domains_uuid_unique ON domains (uuid)");
     }
 
@@ -137,7 +125,7 @@ async function up(knex) {
   }
 
   if (isMySQL) {
-    if (!(await hasMySQLIndex(knex, "visits", "visits_link_id_hour_bucket_unique"))) {
+    if (!(await hasIndex(knex, "visits", "visits_link_id_hour_bucket_unique"))) {
       await knex.raw(
         "CREATE UNIQUE INDEX visits_link_id_hour_bucket_unique ON visits (link_id, hour_bucket)"
       );
@@ -157,7 +145,7 @@ async function down(knex) {
   const { isPostgres, isMySQL } = getDialect(knex);
 
   if (isMySQL) {
-    if (await hasMySQLIndex(knex, "visits", "visits_link_id_hour_bucket_unique")) {
+    if (await hasIndex(knex, "visits", "visits_link_id_hour_bucket_unique")) {
       await knex.raw("DROP INDEX visits_link_id_hour_bucket_unique ON visits");
     }
   } else {
@@ -166,18 +154,16 @@ async function down(knex) {
 
   const hasHourBucket = await knex.schema.hasColumn("visits", "hour_bucket");
   if (hasHourBucket) {
-    await knex.schema.alterTable("visits", (table) => {
-      table.dropColumn("hour_bucket");
-    });
+    await dropColumnSafe(knex, "visits", "hour_bucket");
   }
 
   if (isMySQL) {
     // Preserve binary collations on oidc_sub/address on rollback so any case-variant
     // post-upgrade rows do not fail ALTER TABLE with ER_DUP_ENTRY.
-    if (await hasMySQLIndex(knex, "links", "links_uuid_unique")) {
+    if (await hasIndex(knex, "links", "links_uuid_unique")) {
       await knex.raw("DROP INDEX links_uuid_unique ON links");
     }
-    if (await hasMySQLIndex(knex, "domains", "domains_uuid_unique")) {
+    if (await hasIndex(knex, "domains", "domains_uuid_unique")) {
       await knex.raw("DROP INDEX domains_uuid_unique ON domains");
     }
   } else {

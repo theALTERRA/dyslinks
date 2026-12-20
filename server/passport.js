@@ -93,7 +93,6 @@ class HeaderApiKeyStrategy {
 
 passport.use("localapikey", new HeaderApiKeyStrategy());
 
-let oidcReady = Promise.resolve(false);
 let oidcInitialized = false;
 let oidcInFlight = null;
 let lastOidcAttemptAt = 0;
@@ -279,10 +278,9 @@ async function ensureOidcReady() {
 }
 
 if (env.OIDC_ENABLED) {
-  oidcReady = ensureOidcReady();
+  ensureOidcReady();
 }
 
 module.exports = {
   ensureOidcReady,
-  oidcReady,
 };

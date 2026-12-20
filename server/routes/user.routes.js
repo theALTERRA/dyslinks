@@ -64,6 +64,7 @@ router.post(
   locals.viewTemplate("partials/settings/delete_account"),
   auth.apikey,
   auth.jwt,
+  locals.userBasic,
   helpers.rateLimit({ window: 60, limit: 5 }),
   validators.deleteUser,
   helpers.verify,

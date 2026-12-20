@@ -283,8 +283,8 @@ function loadMainScript(options = {}) {
     { value: "target:asc", textContent: "URL A–Z" },
   ];
   mobileSortSelect.selectedIndex = 0;
-  const selectAllCheckbox = createElement({ tagName: "input", id: "select-all-links-checkbox", dataset: { action: "toggle-select-all-links-checkbox" }, disabled: true });
-  const mobileSelectAllCheckbox = createElement({ tagName: "input", id: "mobile-select-all-links-checkbox", dataset: { action: "toggle-select-all-links-checkbox" }, disabled: true });
+  const selectAllCheckbox = createElement({ tagName: "input", id: "select-all-links-checkbox", dataset: { action: "toggle-select-all-links" }, disabled: true });
+  const mobileSelectAllCheckbox = createElement({ tagName: "input", id: "mobile-select-all-links-checkbox", dataset: { action: "toggle-select-all-links" }, disabled: true });
   const bulkSelectedCount = createElement({ tagName: "span", id: "bulk-selected-count", textContent: "0 selected" });
   const bulkDeleteLabel = createElement({ tagName: "span", textContent: "Delete selected", classes: ["bulk-delete-label"] });
   const bulkDeleteBtn = createElement({ tagName: "button", id: "bulk-delete-links-btn", classes: ["hidden"], dataset: { action: "open-bulk-delete" }, children: [bulkDeleteLabel] });
@@ -1617,14 +1617,21 @@ function renderView(name, data) {
     return a === b ? options.fn(this) : options.inverse(this);
   });
   hbs.registerHelper("json", value => JSON.stringify(value));
-  const source = file => fs.readFileSync(path.join(__dirname, "../views", file + ".hbs"), "utf8");
-  for (const icon of ["shield", "cog", "moon", "sun", "link", "copy", "eye", "eye_off", "login", "spinner", "key", "check", "zap", "trash"]) {
-    hbs.registerPartial("icons/" + icon, source("partials/icons/" + icon));
-  }
-  hbs.registerPartial("header", source("partials/header"));
-  hbs.registerPartial("footer", source("partials/footer"));
-  hbs.registerPartial("password_toggle", source("partials/password_toggle"));
-  return hbs.compile(source(name))(data);
+  const viewsDir = path.join(__dirname, "../views");
+  const partialsDir = path.join(viewsDir, "partials");
+  const registerDir = (dir, prefix = "") => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        registerDir(fullPath, prefix ? `${prefix}/${entry.name}` : entry.name);
+      } else if (entry.name.endsWith(".hbs")) {
+        const partialName = (prefix ? `${prefix}/` : "") + entry.name.slice(0, -4);
+        hbs.registerPartial(partialName, fs.readFileSync(fullPath, "utf8"));
+      }
+    }
+  };
+  registerDir(partialsDir);
+  return hbs.compile(fs.readFileSync(path.join(viewsDir, name + ".hbs"), "utf8"))(data);
 }
 
 test("header marks only the current route and footer identifies the terms page", () => {
@@ -1749,7 +1756,8 @@ test("styles scope form request SVG hiding, avoid double composite focus rings, 
   assert.doesNotMatch(css, /form#change-password\.htmx-request svg\s*\{/);
   assert.doesNotMatch(css, /#protected form\.htmx-request svg\s*\{/);
 
-  assert.match(css, /:is\(a, button, input:not\(#target\):not\(#customurl\), select, textarea, summary, \[tabindex="0"\]\):focus-visible,\s*\.shortener form \.target-bar:has\(input#target:focus-visible\),\s*\.slug-input-wrapper:has\(input:focus-visible\)/);
+  assert.match(css, /:where\(a, button, input:not\(#target\):not\(#customurl\), select, textarea, summary, \[tabindex="0"\]\):focus-visible/);
+  assert.match(css, /\.shortener form \.target-bar:has\(input#target:focus-visible\),\s*\.slug-input-wrapper:has\(input:focus-visible\)/);
   assert.match(css, /\.table-toolbar search select option\s*\{[^}]*background-color:\s*var\(--surface-elevated\);[^}]*color:\s*var\(--text-color\);/s);
 });
 

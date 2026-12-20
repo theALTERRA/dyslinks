@@ -18,7 +18,6 @@
       load once,
       reloadMainTable from:body,
       input changed delay:500ms from:[name='search']"
-    data-update-nav="true"
   >
     <div class="table-toolbar controls links-controls">
       <search class="search" aria-label="Filter links">
@@ -124,5 +123,5 @@
       {{> links/nav}}
     </div>
   </div>
-  {{> links/dialog/frame}}
+  {{> dialog_frame id="link-dialog"}}
 </section>

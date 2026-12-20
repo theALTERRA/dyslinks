@@ -19,9 +19,7 @@
     <button
       type="button"
       class="danger confirm"
-      hx-delete="/api/domains/admin/{id}"
-      hx-ext="path-params"
-      hx-vals='{"id":"{{id}}"}'
+      hx-delete="/api/domains/admin/{{id}}"
       hx-target="closest .content"
       hx-swap="none"
       {{#if hasLink}}

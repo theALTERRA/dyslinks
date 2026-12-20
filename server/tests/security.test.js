@@ -297,15 +297,31 @@ test("Finding #6: visits.referrers caps distinct keys at 200 and aggregates over
     domain_id: null,
   });
 
-  for (let i = 0; i < 205; i++) {
-    await query.visit.add({
-      browser: "chrome",
-      os: "linux",
-      country: "us",
-      link_id: link.id,
-      user_id: 1,
-      referrer: `ref-${i}[dot]example`,
-    });
+  // Freeze clock to a fixed mid-hour instant so the 205 inserts can never straddle an hour boundary
+  const RealDate = global.Date;
+  const fixedMs = RealDate.UTC(2026, 5, 15, 12, 30, 0);
+  global.Date = class FixedDate extends RealDate {
+    constructor(...args) {
+      super(...(args.length === 0 ? [fixedMs] : args));
+    }
+    static now() {
+      return fixedMs;
+    }
+  };
+
+  try {
+    for (let i = 0; i < 205; i++) {
+      await query.visit.add({
+        browser: "chrome",
+        os: "linux",
+        country: "us",
+        link_id: link.id,
+        user_id: 1,
+        referrer: `ref-${i}[dot]example`,
+      });
+    }
+  } finally {
+    global.Date = RealDate;
   }
 
   const visitRow = await knex("visits").where({ link_id: link.id }).first();

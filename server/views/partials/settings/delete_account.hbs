@@ -2,7 +2,11 @@
   <h2>
     {{> icons/trash}} Delete account
   </h2>
-  <p>Enter your password to permanently delete your account from {{default_domain}}. This cannot be undone.</p>
+  {{#if disallow_login_form}}
+    <p>Type your email address (<strong>{{user.email}}</strong>) to permanently delete your account from {{default_domain}}. This cannot be undone.</p>
+  {{else}}
+    <p>Enter your password to permanently delete your account from {{default_domain}}. This cannot be undone.</p>
+  {{/if}}
   <form
     id="delete-account"
     hx-post="/api/users/delete"
@@ -15,23 +19,43 @@
       <p class="success" role="status">{{success}}</p>
     {{else}}
       <div class="inputs">
-        <div class="field {{#if errors.password}}error{{/if}}">
-          <label for="password-for-delete-account">Password:</label>
-          <div class="password-input-wrapper">
+        {{#if disallow_login_form}}
+          <div class="field {{#if errors.confirm_email}}error{{/if}}">
+            <label for="confirm-email-for-delete-account">Email address:</label>
             <input
-              id="password-for-delete-account"
-              name="password"
-              type="password"
-              autocomplete="current-password"
-              placeholder="Password..."
+              id="confirm-email-for-delete-account"
+              name="confirm_email"
+              type="email"
+              autocomplete="email"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              placeholder="{{user.email}}"
               required
               hx-preserve="true"
-              {{#if errors.password}}aria-invalid="true" aria-describedby="delete-account-password-error"{{/if}}
+              {{#if errors.confirm_email}}aria-invalid="true" aria-describedby="delete-account-email-error"{{/if}}
             />
-            {{> password_toggle}}
+            {{#if errors.confirm_email}}<p id="delete-account-email-error" class="error" role="alert">{{errors.confirm_email}}</p>{{/if}}
           </div>
-          {{#if errors.password}}<p id="delete-account-password-error" class="error" role="alert">{{errors.password}}</p>{{/if}}
-        </div>
+        {{else}}
+          <div class="field {{#if errors.password}}error{{/if}}">
+            <label for="password-for-delete-account">Password:</label>
+            <div class="password-input-wrapper">
+              <input
+                id="password-for-delete-account"
+                name="password"
+                type="password"
+                autocomplete="current-password"
+                placeholder="Password..."
+                required
+                hx-preserve="true"
+                {{#if errors.password}}aria-invalid="true" aria-describedby="delete-account-password-error"{{/if}}
+              />
+              {{> password_toggle}}
+            </div>
+            {{#if errors.password}}<p id="delete-account-password-error" class="error" role="alert">{{errors.password}}</p>{{/if}}
+          </div>
+        {{/if}}
       </div>
       <button type="submit" class="danger">
         <span>{{> icons/trash}}</span>

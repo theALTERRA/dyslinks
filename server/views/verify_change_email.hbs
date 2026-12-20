@@ -11,9 +11,11 @@
           Email address is verified.
         </h1>
         {{#if user}}
-          <a href="/">Go to homepage →</a>
+          <a href="{{site_url}}/">Go to homepage →</a>
         {{else}}
-          <a href="/login">Log in →</a>
+          {{#unless login_disabled}}
+            <a href="{{site_url}}/login">Log in →</a>
+          {{/unless}}
         {{/if}}
       {{/if}}
     {{else if token_pending}}
@@ -33,9 +35,11 @@
         Couldn't verify the email address. Please try again.
       </h1>
       {{#if user}}
-        <a href="/settings">Settings →</a>
+        <a href="{{site_url}}/settings">Settings →</a>
       {{else}}
-        <a href="/login">Log in / sign up →</a>
+        {{#unless login_disabled}}
+          <a href="{{site_url}}/login">{{#if disallow_registration}}Log in{{else}}Log in / sign up{{/if}} →</a>
+        {{/unless}}
       {{/if}}
     {{/if}}
   </section>

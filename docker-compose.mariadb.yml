@@ -76,7 +76,7 @@ services:
       - |
         umask 077
         if [ -n "$$REDIS_PASSWORD_FILE" ] && [ -r "$$REDIS_PASSWORD_FILE" ]; then
-          REDIS_PASS=$$(tr -d '\r\n' < "$$REDIS_PASSWORD_FILE")
+          REDIS_PASS=$$(tr -d '\r\n' < "$$REDIS_PASSWORD_FILE" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$$//')
         else
           REDIS_PASS="$$REDISCLI_AUTH"
         fi
@@ -93,7 +93,7 @@ services:
     expose:
       - 6379
     healthcheck:
-      test: ["CMD-SHELL", 'if [ -n "$$REDIS_PASSWORD_FILE" ] && [ -r "$$REDIS_PASSWORD_FILE" ]; then REDISCLI_AUTH=$$(tr -d "\r\n" < "$$REDIS_PASSWORD_FILE") redis-cli ping; else redis-cli ping; fi']
+      test: ["CMD-SHELL", 'if [ -n "$$REDIS_PASSWORD_FILE" ] && [ -r "$$REDIS_PASSWORD_FILE" ]; then PASS=$$(tr -d "\r\n" < "$$REDIS_PASSWORD_FILE" | sed -e "s/^[[:space:]]*//" -e "s/[[:space:]]*$$//"); [ "$$(REDISCLI_AUTH="$$PASS" redis-cli ping)" = "PONG" ]; else [ "$$(redis-cli ping)" = "PONG" ]; fi']
       interval: 10s
       timeout: 5s
       retries: 5

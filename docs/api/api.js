@@ -21,13 +21,14 @@ const paginationParameters = [
   {
     name: "skip",
     in: "query",
-    description: "Number of items to skip.",
+    description: "Number of items to skip (clamped between 0 and 1,000,000).",
     required: false,
     style: "form",
     explode: true,
     schema: {
       type: "integer",
       minimum: 0,
+      maximum: 1000000,
       default: 0,
       example: 0
     }
@@ -72,6 +73,9 @@ module.exports = {
   tags: [
     {
       name: "health"
+    },
+    {
+      name: "auth"
     },
     {
       name: "links"
@@ -277,6 +281,61 @@ module.exports = {
           { CookieAuth: [] },
           {}
         ]
+      }
+    },
+    "/links/check-slug": {
+      get: {
+        tags: ["links"],
+        summary: "Check custom slug availability",
+        description: "Check whether a custom slug is valid, unreserved, and available on the requested (or user default) domain.",
+        parameters: [
+          {
+            name: "customurl",
+            in: "query",
+            required: true,
+            description: "Candidate custom slug to check.",
+            schema: {
+              type: "string",
+              minLength: 1,
+              maxLength: 64
+            }
+          },
+          {
+            name: "domain",
+            in: "query",
+            required: false,
+            description: "Target domain address (defaults to the user's default domain or `DEFAULT_DOMAIN`).",
+            schema: {
+              type: "string"
+            }
+          }
+        ],
+        responses: {
+          "200": {
+            description: "Slug availability result",
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/CheckSlugResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            description: "Missing slug or invalid/unauthorized domain",
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/CheckSlugResponse"
+                }
+              }
+            }
+          },
+          "401": { $ref: "#/components/responses/Unauthorized" },
+          "403": { $ref: "#/components/responses/Forbidden" },
+          "429": { $ref: "#/components/responses/TooManyRequests" }
+        },
+        security: authSecurity
       }
     },
     "/links/bulk-delete": {
@@ -933,9 +992,322 @@ module.exports = {
         security: authSecurity
       }
     },
+    "/auth/login": {
+      post: {
+        tags: ["auth"],
+        summary: "Log in with email and password",
+        description: "Authenticate using email and password and receive a JWT token. Disabled when `DISALLOW_LOGIN_FORM=true`.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/AuthCredentialsBody"
+              }
+            }
+          }
+        },
+        responses: {
+          "200": {
+            description: "Authenticated",
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/TokenResponse"
+                }
+              }
+            }
+          },
+          "400": { $ref: "#/components/responses/BadRequest" },
+          "401": { $ref: "#/components/responses/Unauthorized" },
+          "403": { $ref: "#/components/responses/Forbidden" },
+          "429": { $ref: "#/components/responses/TooManyRequests" }
+        }
+      }
+    },
+    "/auth/logout": {
+      post: {
+        tags: ["auth"],
+        summary: "Log out current session",
+        description: "Revoke the active JWT session (increments `token_version`) and clear the session cookie.",
+        responses: {
+          "200": {
+            description: "Logged out",
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          },
+          "429": { $ref: "#/components/responses/TooManyRequests" }
+        },
+        security: [{ CookieAuth: [] }, {}]
+      }
+    },
+    "/auth/signup": {
+      post: {
+        tags: ["auth"],
+        summary: "Register a new account",
+        description: "Create a new user account when `DISALLOW_REGISTRATION=false` and initial admin setup is complete. Returns a JWT token when `MAIL_ENABLED=false`, or a verification notice when `MAIL_ENABLED=true`.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/AuthCredentialsBody"
+              }
+            }
+          }
+        },
+        responses: {
+          "201": {
+            description: "Account created (or verification email queued)",
+            content: {
+              "application/json": {
+                schema: {
+                  oneOf: [
+                    { $ref: "#/components/schemas/TokenResponse" },
+                    { $ref: "#/components/schemas/MessageResponse" }
+                  ]
+                }
+              }
+            }
+          },
+          "400": { $ref: "#/components/responses/BadRequest" },
+          "403": { $ref: "#/components/responses/Forbidden" },
+          "429": { $ref: "#/components/responses/TooManyRequests" }
+        }
+      }
+    },
+    "/auth/create-admin": {
+      post: {
+        tags: ["auth"],
+        summary: "Create initial admin account",
+        description: "Bootstrap the very first admin account on a fresh instance. Requires `bootstrap_secret` (or `X-Bootstrap-Secret` header) when `ADMIN_BOOTSTRAP_SECRET` is configured.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/CreateAdminBody"
+              }
+            }
+          }
+        },
+        responses: {
+          "201": {
+            description: "Admin account created",
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/TokenResponse"
+                }
+              }
+            }
+          },
+          "400": { $ref: "#/components/responses/BadRequest" },
+          "403": { $ref: "#/components/responses/Forbidden" },
+          "429": { $ref: "#/components/responses/TooManyRequests" }
+        }
+      }
+    },
+    "/auth/change-password": {
+      post: {
+        tags: ["auth"],
+        summary: "Change password",
+        description: "Change the authenticated user's password and rotate session tokens. Disabled when `DISALLOW_LOGIN_FORM=true`. Requires cookie session authentication.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/ChangePasswordBody"
+              }
+            }
+          }
+        },
+        responses: {
+          "200": {
+            description: "Password changed",
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          },
+          "400": { $ref: "#/components/responses/BadRequest" },
+          "401": { $ref: "#/components/responses/Unauthorized" },
+          "403": { $ref: "#/components/responses/Forbidden" },
+          "429": { $ref: "#/components/responses/TooManyRequests" }
+        },
+        security: [{ CookieAuth: [] }]
+      }
+    },
+    "/auth/change-email": {
+      post: {
+        tags: ["auth"],
+        summary: "Request email address change",
+        description: "Send a verification email to confirm a new email address. Requires `MAIL_ENABLED=true`, `DISALLOW_LOGIN_FORM=false`, and cookie session authentication.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/AuthCredentialsBody"
+              }
+            }
+          }
+        },
+        responses: {
+          "200": {
+            description: "Email change request accepted",
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          },
+          "400": { $ref: "#/components/responses/BadRequest" },
+          "401": { $ref: "#/components/responses/Unauthorized" },
+          "403": { $ref: "#/components/responses/Forbidden" },
+          "429": { $ref: "#/components/responses/TooManyRequests" }
+        },
+        security: [{ CookieAuth: [] }]
+      }
+    },
+    "/auth/reset-password": {
+      post: {
+        tags: ["auth"],
+        summary: "Request password reset",
+        description: "Request a password reset email for an account. Requires `MAIL_ENABLED=true` and `DISALLOW_LOGIN_FORM=false`.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/ResetPasswordBody"
+              }
+            }
+          }
+        },
+        responses: {
+          "200": {
+            description: "Password reset request accepted",
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          },
+          "400": { $ref: "#/components/responses/BadRequest" },
+          "429": { $ref: "#/components/responses/TooManyRequests" }
+        }
+      }
+    },
+    "/auth/new-password": {
+      post: {
+        tags: ["auth"],
+        summary: "Complete password reset",
+        description: "Set a new password using a valid reset token (revokes active sessions and API keys). Disabled when `DISALLOW_LOGIN_FORM=true`.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/NewPasswordBody"
+              }
+            }
+          }
+        },
+        responses: {
+          "200": {
+            description: "Password reset complete",
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          },
+          "400": { $ref: "#/components/responses/BadRequest" },
+          "429": { $ref: "#/components/responses/TooManyRequests" }
+        }
+      }
+    },
+    "/auth/verify": {
+      post: {
+        tags: ["auth"],
+        summary: "Verify account email",
+        description: "Confirm an account verification token sent via email.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/VerifyAccountBody"
+              }
+            }
+          }
+        },
+        responses: {
+          "200": {
+            description: "Account verified",
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          },
+          "400": { $ref: "#/components/responses/BadRequest" },
+          "429": { $ref: "#/components/responses/TooManyRequests" }
+        }
+      }
+    },
+    "/auth/verify-email": {
+      post: {
+        tags: ["auth"],
+        summary: "Confirm email change",
+        description: "Confirm a pending email-change token sent to the new address.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/VerifyChangeEmailBody"
+              }
+            }
+          }
+        },
+        responses: {
+          "200": {
+            description: "Email address updated",
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/MessageResponse"
+                }
+              }
+            }
+          },
+          "400": { $ref: "#/components/responses/BadRequest" },
+          "429": { $ref: "#/components/responses/TooManyRequests" }
+        }
+      }
+    },
     "/auth/apikey": {
       post: {
-        tags: ["users"],
+        tags: ["auth", "users"],
         summary: "Generate or regenerate API key",
         description: "Generate a new API key for the authenticated user (replaces any existing key; returned once). Requires cookie session authentication.",
         responses: {
@@ -956,7 +1328,7 @@ module.exports = {
         security: [{ CookieAuth: [] }]
       },
       delete: {
-        tags: ["users"],
+        tags: ["auth", "users"],
         summary: "Revoke active API key",
         description: "Immediately revoke and delete the authenticated user's active API key. Requires cookie session authentication.",
         responses: {
@@ -1068,7 +1440,7 @@ module.exports = {
       post: {
         tags: ["users"],
         summary: "Delete current user account",
-        description: "Permanently delete the authenticated user's account after confirming their current password.",
+        description: "Permanently delete the authenticated user's account after confirming their current password (or `confirm_email` when `DISALLOW_LOGIN_FORM=true`).",
         requestBody: {
           required: true,
           content: {
@@ -1616,7 +1988,10 @@ module.exports = {
           email: { type: "string", nullable: true },
           expire_in: { type: "string", format: "date-time", nullable: true },
           max_clicks: { type: "integer", minimum: 1, nullable: true },
+          max_clicks_formatted: { type: "string", nullable: true },
+          is_click_limit_reached: { type: "boolean" },
           is_expired: { type: "boolean" },
+          has_short_or_expired_expiry: { type: "boolean" },
           is_http_target: { type: "boolean" },
           password: { type: "boolean" },
           target: { type: "string" },
@@ -1719,10 +2094,12 @@ module.exports = {
         properties: {
           target: {
             type: "string",
+            minLength: 1,
             maxLength: 2040
           },
           description: {
             type: "string",
+            minLength: 1,
             maxLength: 2040
           },
           expire_in: {
@@ -1740,19 +2117,23 @@ module.exports = {
           password: {
             type: "string",
             minLength: 6,
-            maxLength: 64
+            maxLength: 64,
+            description: "Optional password protection (authenticated users only)."
           },
           customurl: {
             type: "string",
             minLength: 1,
-            maxLength: 64
+            maxLength: 64,
+            description: "Optional custom slug (authenticated users only)."
           },
           reuse: {
             type: "boolean",
-            default: false
+            default: false,
+            description: "Reuse an existing active link for the same target and domain (authenticated users only)."
           },
           domain: {
-            type: "string"
+            type: "string",
+            description: "Optional custom or shared domain address (authenticated users only)."
           }
         }
       },
@@ -1761,6 +2142,7 @@ module.exports = {
         properties: {
           target: {
             type: "string",
+            minLength: 1,
             maxLength: 2040
           },
           address: {
@@ -1780,11 +2162,24 @@ module.exports = {
             description: "Relative duration string or ISO 8601 datetime (1 minute to 100 years in the future). Pass `null` or `\"\"` to remove expiration.",
             example: "2 days"
           },
+          clear_expire_in: {
+            type: "boolean",
+            default: false,
+            description: "Explicitly remove an existing expiration (useful when the link is already expired or has less than 60 seconds remaining)."
+          },
           max_clicks: {
-            type: "integer",
-            minimum: 1,
-            maximum: 2147483647,
             nullable: true,
+            oneOf: [
+              {
+                type: "integer",
+                minimum: 1,
+                maximum: 2147483647
+              },
+              {
+                type: "string",
+                enum: [""]
+              }
+            ],
             description: "Maximum number of clicks allowed. Pass `null` or `\"\"` to remove the click limit.",
             example: 100
           },
@@ -1986,14 +2381,144 @@ module.exports = {
           }
         }
       },
+      CheckSlugResponse: {
+        type: "object",
+        properties: {
+          available: {
+            type: "boolean"
+          },
+          reason: {
+            type: "string",
+            enum: ["available", "taken", "reserved", "invalid", "empty", "invalid_domain"]
+          }
+        }
+      },
+      TokenResponse: {
+        type: "object",
+        properties: {
+          token: {
+            type: "string"
+          }
+        }
+      },
+      AuthCredentialsBody: {
+        type: "object",
+        required: ["email", "password"],
+        properties: {
+          email: {
+            type: "string",
+            format: "email",
+            maxLength: 255
+          },
+          password: {
+            type: "string",
+            minLength: 8,
+            maxLength: 64
+          }
+        }
+      },
+      CreateAdminBody: {
+        type: "object",
+        required: ["email", "password"],
+        properties: {
+          email: {
+            type: "string",
+            format: "email",
+            maxLength: 255
+          },
+          password: {
+            type: "string",
+            minLength: 8,
+            maxLength: 64
+          },
+          bootstrap_secret: {
+            type: "string",
+            description: "Required when `ADMIN_BOOTSTRAP_SECRET` is configured (can alternatively be sent via `X-Bootstrap-Secret` header)."
+          }
+        }
+      },
+      ChangePasswordBody: {
+        type: "object",
+        required: ["currentpassword", "newpassword"],
+        properties: {
+          currentpassword: {
+            type: "string",
+            minLength: 8,
+            maxLength: 64
+          },
+          newpassword: {
+            type: "string",
+            minLength: 8,
+            maxLength: 64
+          }
+        }
+      },
+      ResetPasswordBody: {
+        type: "object",
+        required: ["email"],
+        properties: {
+          email: {
+            type: "string",
+            format: "email",
+            maxLength: 255
+          }
+        }
+      },
+      NewPasswordBody: {
+        type: "object",
+        required: ["reset_password_token", "new_password", "repeat_password"],
+        properties: {
+          reset_password_token: {
+            type: "string",
+            format: "uuid"
+          },
+          new_password: {
+            type: "string",
+            minLength: 8,
+            maxLength: 64
+          },
+          repeat_password: {
+            type: "string",
+            minLength: 8,
+            maxLength: 64
+          }
+        }
+      },
+      VerifyAccountBody: {
+        type: "object",
+        required: ["verification_token"],
+        properties: {
+          verification_token: {
+            type: "string",
+            minLength: 1,
+            maxLength: 128
+          }
+        }
+      },
+      VerifyChangeEmailBody: {
+        type: "object",
+        required: ["change_email_token"],
+        properties: {
+          change_email_token: {
+            type: "string",
+            minLength: 1,
+            maxLength: 128
+          }
+        }
+      },
       DeleteUserBody: {
         type: "object",
-        required: ["password"],
+        description: "Provide `password` when password login is enabled, or `confirm_email` when `DISALLOW_LOGIN_FORM=true`.",
         properties: {
           password: {
             type: "string",
             minLength: 8,
             maxLength: 64
+          },
+          confirm_email: {
+            type: "string",
+            format: "email",
+            maxLength: 255
           }
         }
       },

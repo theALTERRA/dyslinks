@@ -35,9 +35,7 @@
       data-tooltip="Edit"
       aria-expanded="{{#if edit_expanded}}true{{else}}false{{/if}}"
       hx-trigger="click queue:none"
-      hx-ext="path-params"
-      hx-get="/link/edit/{id}"
-      hx-vals='{"id":"{{id}}"}'
+      hx-get="/link/edit/{{id}}"
       hx-swap="beforeend"
       hx-target="next tr.edit"
       hx-indicator="next tr.edit"

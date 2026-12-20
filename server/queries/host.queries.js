@@ -1,38 +1,7 @@
-const { isPlainScalarMatch, matchesCachedRecord } = require("./helpers");
 const redis = require("../redis");
 const utils = require("../utils");
 const knex = require("../knex");
 const env = require("../env");
-
-async function find(match) {
-  const normalizedMatch = { ...match };
-  if (typeof normalizedMatch.address === "string") {
-    normalizedMatch.address = normalizedMatch.address.toLowerCase();
-  }
-
-  if (
-    env.REDIS_ENABLED &&
-    normalizedMatch.address &&
-    typeof normalizedMatch.address === "string" &&
-    isPlainScalarMatch(normalizedMatch)
-  ) {
-    const cachedHost = await redis.safeGetJSON(redis.key.host(normalizedMatch.address));
-    if (cachedHost) {
-      return matchesCachedRecord(cachedHost, normalizedMatch) ? cachedHost : null;
-    }
-  }
-
-  const host = await knex("hosts")
-    .where(normalizedMatch)
-    .first();
-
-  if (host && env.REDIS_ENABLED) {
-    const key = redis.key.host(host.address);
-    redis.safeSet(key, host, 60 * 15);
-  }
-
-  return host;
-}
 
 async function findBanned(addresses) {
   const unique = Array.from(
@@ -150,6 +119,5 @@ async function add(params) {
 
 module.exports = {
   add,
-  find,
   findBanned,
-}
+};

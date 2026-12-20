@@ -88,10 +88,6 @@
     updateToggleButtons(document.documentElement.getAttribute("data-theme") || getSystemTheme());
   });
 
-  document.addEventListener("htmx:afterSwap", function () {
-    updateToggleButtons(document.documentElement.getAttribute("data-theme") || getSystemTheme());
-  });
-
   // Event delegation so toggle keeps working across HTMX swaps
   document.addEventListener("click", function (event) {
     const target = event.target && event.target.closest ? event.target.closest(".theme-toggle") : null;

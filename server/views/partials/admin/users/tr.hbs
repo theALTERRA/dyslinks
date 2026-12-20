@@ -1,4 +1,4 @@
-<tr id="tr-{{id}}" {{#if swap_oob}}hx-swap-oob="true"{{/if}}>
+<tr id="tr-{{id}}">
   <td class="users-id" data-label="ID">
     {{id}}
   </td>
@@ -15,7 +15,7 @@
             hx-get="/api/domains/admin"
             hx-target="closest .table-card"
             hx-swap="outerHTML"
-            hx-sync="this:replace"
+            hx-sync="closest .table-card:replace"
             hx-indicator="closest .table-card"
             hx-vals='{"user":{{json email}} }'
             data-action="set-tab" data-tab-target="tab-domains"
@@ -57,7 +57,7 @@
         hx-get="/api/links/admin"
         hx-target="closest .table-card"
         hx-swap="outerHTML"
-        hx-sync="this:replace"
+        hx-sync="closest .table-card:replace"
         hx-vals='{"user":{{json email}} }'
         hx-indicator="closest .table-card"
         data-action="set-tab" data-tab-target="tab-links"

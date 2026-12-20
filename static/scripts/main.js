@@ -251,7 +251,14 @@ function syncPreservedFieldAria(root) {
     const inlineErrorEl = container.querySelector ? container.querySelector("p.error[id]") : null;
     const controls = container.querySelectorAll ? container.querySelectorAll("input, select, textarea") : [];
     controls.forEach(function (control) {
-      if (control.type === "hidden" || !control.setAttribute) return;
+      if (
+        control.type === "hidden" ||
+        !control.setAttribute ||
+        (control.classList && control.classList.contains("toggle-switch")) ||
+        (typeof control.hasAttribute === "function" && control.hasAttribute("switch"))
+      ) {
+        return;
+      }
       const dataErrorId = control.dataset ? control.dataset.error : "";
       const linkedErrorEl = inlineErrorEl || (dataErrorId && document.getElementById ? document.getElementById(dataErrorId) : null);
       const errorId = (linkedErrorEl && linkedErrorEl.id) || dataErrorId || (control.dataset ? control.dataset.syncedErrorId : "") || "";
@@ -303,9 +310,6 @@ function syncPasswordProtection(root, shouldFocus) {
   if (!toggleSwitch) return;
   if (typeof HTMLInputElement !== "undefined" && !("switch" in HTMLInputElement.prototype)) {
     if (toggleSwitch.setAttribute) toggleSwitch.setAttribute("role", "switch");
-    if (document.documentElement && document.documentElement.classList) {
-      document.documentElement.classList.add("no-native-switch");
-    }
   }
   if (!pwInput) return;
   const enabled = Boolean(toggleSwitch.checked);
@@ -474,19 +478,6 @@ document.body.addEventListener("closeAddDomainForm", function () {
   if (showBtn) showBtn.classList.remove("hidden");
   const addDomainForm = document.getElementById("add-domain");
   if (addDomainForm) addDomainForm.remove();
-});
-
-// an htmx extension to use the specified params in the path instead of the query or body
-htmx.defineExtension("path-params", {
-  onEvent: function (name, evt) {
-    if (name === "htmx:configRequest") {
-      evt.detail.path = evt.detail.path.replace(/{([^}]+)}/g, function (_, param) {
-        const val = evt.detail.parameters[param];
-        delete evt.detail.parameters[param];
-        return val === undefined ? "{" + param + "}" : encodeURIComponent(val);
-      });
-    }
-  }
 });
 
 // get url query params via native URLSearchParams
@@ -760,20 +751,33 @@ async function handleCopyLink(element) {
       // fall through to textarea copy fallback
     }
   }
+  const previousFocus = document.activeElement;
+  // Mount inside an open modal <dialog> when triggered from one so the element isn't inert
+  const mountRoot = (element && element.closest && element.closest("dialog[open]")) || document.body;
+  if (!mountRoot) return false;
+  const textarea = document.createElement("textarea");
+  textarea.value = url;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  mountRoot.appendChild(textarea);
   try {
-    const textarea = document.createElement("textarea");
-    textarea.value = url;
-    textarea.setAttribute("readonly", "");
-    textarea.style.position = "fixed";
-    textarea.style.opacity = "0";
-    textarea.style.pointerEvents = "none";
-    document.body.appendChild(textarea);
     textarea.select();
-    const copied = document.execCommand("copy");
-    document.body.removeChild(textarea);
-    return !!copied;
+    return !!document.execCommand("copy");
   } catch (_) {
     return false;
+  } finally {
+    if (textarea.parentNode) {
+      textarea.parentNode.removeChild(textarea);
+    }
+    if (previousFocus && typeof previousFocus.focus === "function") {
+      try {
+        previousFocus.focus({ preventScroll: true });
+      } catch (_) {
+        previousFocus.focus();
+      }
+    }
   }
 }
 
@@ -1078,6 +1082,7 @@ if (typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElemen
   }
 
   document.addEventListener("pointerover", function (evt) {
+    if (evt.pointerType === "touch") return;
     if (evt.target === tooltip || (evt.target && evt.target.closest && evt.target.closest("#app-tooltip"))) {
       clearTimeout(hideTimer);
       return;
@@ -1089,6 +1094,7 @@ if (typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElemen
   });
 
   document.addEventListener("pointerout", function (evt) {
+    if (evt.pointerType === "touch") return;
     if (!activeTrigger) return;
     const related = evt.relatedTarget;
     if (related && (related === tooltip || related === activeTrigger || (related.closest && (related.closest("#app-tooltip") || related.closest("[data-tooltip]") === activeTrigger)))) {
@@ -1150,9 +1156,7 @@ if (typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElemen
 
 // handle navigation in the table of links
 function getLimitButtons() {
-  const buttons = document.querySelectorAll(".table-card .nav .limit button");
-  if (buttons && buttons.length) return Array.from(buttons);
-  return Array.from(document.querySelectorAll("table .nav .limit button"));
+  return Array.from(document.querySelectorAll(".table-card .nav .limit button"));
 }
 
 function setLimitButtonState(button, isActive) {
@@ -1339,6 +1343,12 @@ function setTab(event, targetId) {
       );
   const nav = target && target.closest ? target.closest("nav") : null;
   if (!nav) return;
+  const previousActive = Array.from(nav.children).find(function (tab) {
+    return tab.classList && tab.classList.contains("active");
+  });
+  if (nav.dataset && previousActive && previousActive !== target && previousActive.id) {
+    nav.dataset.prevActiveTabId = previousActive.id;
+  }
   Array.from(nav.children).forEach(function (tab) {
     tab.tabIndex = -1;
     tab.classList.remove("active");
@@ -1347,6 +1357,15 @@ function setTab(event, targetId) {
   target.tabIndex = 0;
   target.classList.add("active");
   if (target.setAttribute) target.setAttribute("aria-selected", "true");
+}
+
+function restorePreviousTab(tableCard) {
+  if (!tableCard || !tableCard.querySelector) return;
+  const nav = tableCard.querySelector('.category-tab nav[role="tablist"]');
+  const prevId = nav && nav.dataset ? nav.dataset.prevActiveTabId : "";
+  if (!prevId) return;
+  delete nav.dataset.prevActiveTabId;
+  setTab(null, prevId);
 }
 
 // search clear (visibility of clear button is handled in CSS via :has(input:placeholder-shown))
@@ -1400,13 +1419,12 @@ function syncSelectAllCheckbox(visibleCount, checkedVisibleCount, allVisibleSele
 }
 
 function syncLinkSelectionUI() {
-  const selectAllBtn = document.getElementById("select-all-links-btn");
   const selectAllCheckbox = document.getElementById("select-all-links-checkbox");
   const mobileSelectAllCheckbox = document.getElementById("mobile-select-all-links-checkbox");
   const bulkActionBar = document.getElementById("bulk-action-bar");
   const bulkSelectedCount = document.getElementById("bulk-selected-count");
   const bulkDeleteBtn = document.getElementById("bulk-delete-links-btn");
-  if (!selectAllBtn && !selectAllCheckbox && !mobileSelectAllCheckbox && !bulkDeleteBtn && !bulkActionBar) return;
+  if (!selectAllCheckbox && !mobileSelectAllCheckbox && !bulkDeleteBtn && !bulkActionBar) return;
 
   const checkboxes = getVisibleLinkCheckboxes();
   const total = getLinksTotal();
@@ -1430,17 +1448,6 @@ function syncLinkSelectionUI() {
   const selectedCount = selectAllMatching ? total : selectedLinkIds.size;
 
   syncSelectAllCheckbox(visibleCount, checkedVisibleCount, allVisibleSelected);
-
-  if (selectAllBtn) {
-    selectAllBtn.disabled = visibleCount === 0;
-    selectAllBtn.textContent = allVisibleSelected ? "Deselect all" : "Select all";
-    if (selectAllBtn.classList) {
-      selectAllBtn.classList.toggle("active", allVisibleSelected);
-    }
-    if (selectAllBtn.setAttribute) {
-      selectAllBtn.setAttribute("aria-pressed", allVisibleSelected ? "true" : "false");
-    }
-  }
 
   if (bulkActionBar && bulkActionBar.classList) {
     bulkActionBar.classList.toggle("hidden", selectedCount === 0);
@@ -1611,9 +1618,23 @@ function syncDialogContent(root, skipAutofocus) {
 }
 
 const VIEWS_COL_TABLE_SELECTOR = "table.data-table--links, table.data-table--admin-links";
-const observedViewsContainers = typeof WeakSet === "function" ? new WeakSet() : null;
+const observedViewsContainers = new Set();
 let viewsResizeObserver = null;
 let viewsResizePending = false;
+
+function pruneDetachedViewsObservers() {
+  if (!viewsResizeObserver) return;
+  for (const el of observedViewsContainers) {
+    if (el && el.isConnected === false) {
+      try {
+        if (typeof viewsResizeObserver.unobserve === "function") {
+          viewsResizeObserver.unobserve(el);
+        }
+      } catch {}
+      observedViewsContainers.delete(el);
+    }
+  }
+}
 
 function getElementStyle(el) {
   if (!el || typeof window === "undefined" || typeof window.getComputedStyle !== "function") {
@@ -1637,9 +1658,10 @@ function getElementInlineWidth(el) {
 
 function observeViewsTableContainer(table) {
   if (!table || typeof ResizeObserver !== "function") return;
+  pruneDetachedViewsObservers();
   const container = table.closest ? table.closest(".table-scroll") : null;
   const target = container || table;
-  if (observedViewsContainers && observedViewsContainers.has(target)) return;
+  if (observedViewsContainers.has(target)) return;
   if (!viewsResizeObserver) {
     viewsResizeObserver = new ResizeObserver(function () {
       if (viewsResizePending) return;
@@ -1649,13 +1671,14 @@ function observeViewsTableContainer(table) {
         : function (fn) { return setTimeout(fn, 0); };
       schedule(function () {
         viewsResizePending = false;
+        pruneDetachedViewsObservers();
         syncViewsColumnWidths(document);
       });
     });
   }
   try {
     viewsResizeObserver.observe(target);
-    if (observedViewsContainers) observedViewsContainers.add(target);
+    observedViewsContainers.add(target);
   } catch {}
 }
 
@@ -1799,6 +1822,11 @@ document.body.addEventListener("htmx:afterSwap", function (evt) {
   syncPasswordProtection(swapped, false);
   syncPasswordToggles(swapped);
   syncPreservedFieldAria(swapped);
+  const customUrlField = document.getElementById("customurl-label");
+  if (customUrlField && customUrlField.classList && customUrlField.classList.contains("error")) {
+    cancelSlugCheck();
+    setSlugStatus(null);
+  }
   syncExpireMin();
   syncEditRowExpanded(document);
   scheduleRedirects(swapped);
@@ -1827,7 +1855,6 @@ document.body.addEventListener("htmx:oobAfterSwap", function (evt) {
 document.body.addEventListener("htmx:afterSettle", function () {
   updateLinksNav();
   syncLinkSelectionUI();
-  syncViewsColumnWidths(document);
 });
 
 document.body.addEventListener("htmx:beforeRequest", function (evt) {
@@ -1929,7 +1956,53 @@ function handleHtmxRequestError(evt) {
       syncEditRowExpanded(document);
     }
     showToast("Could not load edit form. Please try again.");
+    return;
   }
+
+  if (swapTarget && swapTarget.id === "stats-section") {
+    swapTarget.innerHTML =
+      '<div class="stats-error">' +
+        '<p role="alert">Could not load link statistics. Please try again.</p>' +
+        '<div class="stats-back-to-home"><a class="back-to-home" href="/">← Back to homepage</a></div>' +
+      "</div>";
+    return;
+  }
+
+  const tableCard = (swapTarget && swapTarget.closest && swapTarget.closest(".table-card"))
+    || (elt && elt.closest && elt.closest(".table-card"));
+  if (tableCard) {
+    restorePreviousTab(tableCard);
+    const loadingRow = tableCard.querySelector && tableCard.querySelector("tbody tr.loading-placeholder");
+    if (loadingRow && typeof document.createElement === "function") {
+      const tbody = loadingRow.parentElement;
+      const colSpan = (loadingRow.querySelector("td") && loadingRow.querySelector("td").getAttribute("colspan")) || "6";
+      const errRow = document.createElement("tr");
+      const errCell = document.createElement("td");
+      errCell.setAttribute("colspan", colSpan);
+      errCell.className = "table-empty-cell";
+      const errWrap = document.createElement("div");
+      errWrap.className = "empty-state";
+      const errP = document.createElement("p");
+      errP.className = "error";
+      errP.setAttribute("role", "alert");
+      errP.textContent = "Failed to load data. Please try again.";
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "secondary";
+      retryBtn.dataset.action = "retry-table";
+      retryBtn.textContent = "Retry";
+      errWrap.append(errP, retryBtn);
+      errCell.append(errWrap);
+      errRow.append(errCell);
+      if (tbody && typeof tbody.replaceChildren === "function") {
+        tbody.replaceChildren(errRow);
+      }
+    }
+    showToast("Failed to load data. Please try again.");
+    return;
+  }
+
+  showToast("An error occurred. Please try again.");
 }
 
 document.body.addEventListener("htmx:responseError", handleHtmxRequestError);
@@ -2070,8 +2143,8 @@ document.addEventListener("click", function (event) {
     clearSearchInput(event);
   } else if (action === "clear-all-filters") {
     clearAllLinkFilters();
-  } else if (action === "toggle-select-all-links-btn") {
-    toggleSelectAllLinks();
+  } else if (action === "retry-table") {
+    htmx.trigger("body", "reloadMainTable");
   } else if (action === "select-all-matching") {
     selectAllMatchingLinks();
   } else if (action === "clear-link-selection") {
@@ -2115,7 +2188,7 @@ document.addEventListener("change", function (event) {
     canSendVerificationEmail();
   } else if (action === "toggle-select-link") {
     toggleSelectLink(el);
-  } else if (action === "toggle-select-all-links-checkbox" || action === "toggle-select-all-links") {
+  } else if (action === "toggle-select-all-links") {
     toggleSelectAllLinks(el.checked);
   } else if (action === "mobile-sort-links") {
     handleMobileSortLinks(el);
@@ -2134,4 +2207,11 @@ function canSendVerificationEmail() {
   if (!verified || !banned || !checkbox) return;
   const canSend = !verified.checked && !banned.checked;
   checkbox.classList.toggle("hidden", !canSend);
+  const sendInput = document.getElementById("create-user-send-email");
+  if (sendInput) {
+    if (!canSend) {
+      sendInput.checked = false;
+    }
+    sendInput.disabled = !canSend;
+  }
 }

@@ -17,6 +17,7 @@ const db = knex({
         user: env.DB_USER,
         password: env.DB_PASSWORD,
         ssl: env.DB_SSL ? (isMySQL ? {} : true) : false,
+        ...(isMySQL && { timezone: "Z" }),
       },
   pool: isSQLite
     ? {
@@ -52,6 +53,11 @@ const db = knex({
     : {
         min: env.DB_POOL_MIN,
         max: env.DB_POOL_MAX,
+        ...(isMySQL && {
+          afterCreate(conn, done) {
+            conn.query("SET time_zone = '+00:00'", err => done(err, conn));
+          },
+        }),
       },
   useNullAsDefault: true,
 });

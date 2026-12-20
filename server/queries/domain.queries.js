@@ -1,4 +1,4 @@
-const { isPlainScalarMatch, matchesCachedRecord, parsePositiveInt32 } = require("./helpers");
+const { chunkArray, isPlainScalarMatch, matchesCachedRecord, normalizeMatchColumns, parsePositiveInt32 } = require("./helpers");
 const redis = require("../redis");
 const knexUtils = require("../utils/knex");
 const utils = require("../utils");
@@ -115,28 +115,30 @@ async function update(match, update) {
   }
 
   const { existingDomains, updatedDomains } = await knex.transaction(async (trx) => {
-    const existingDomains = await trx("domains")
+    const selectQuery = trx("domains")
       .select("id", "address")
       .where(normalizedMatch);
+    if (!knex.isSQLite) {
+      selectQuery.forUpdate();
+    }
+    const existingDomains = await selectQuery;
 
     if (!existingDomains.length) {
       return { existingDomains: [], updatedDomains: [] };
     }
 
     const ids = existingDomains.map(d => d.id);
-    const CHUNK_SIZE = 500;
     const now = utils.dateToUTC(new Date());
 
-    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
-      const chunk = ids.slice(i, i + CHUNK_SIZE);
+    for (const chunk of chunkArray(ids)) {
       await trx("domains")
         .whereIn("id", chunk)
+        .andWhere(normalizedMatch)
         .update({ ...updateData, updated_at: now });
     }
 
     const updatedDomains = [];
-    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
-      const chunk = ids.slice(i, i + CHUNK_SIZE);
+    for (const chunk of chunkArray(ids)) {
       const rows = await trx("domains").select("*").whereIn("id", chunk);
       updatedDomains.push(...rows);
     }
@@ -168,16 +170,7 @@ const DOMAIN_PREFIXED_COLUMNS = [
 ];
 
 function normalizeMatch(match) {
-  const newMatch = { ...match };
-
-  for (const col of DOMAIN_PREFIXED_COLUMNS) {
-    if (Object.hasOwn(newMatch, col) && newMatch[col] !== undefined) {
-      newMatch[`domains.${col}`] = newMatch[col];
-      delete newMatch[col];
-    }
-  }
-
-  return newMatch;
+  return normalizeMatchColumns(match, "domains", DOMAIN_PREFIXED_COLUMNS);
 }
 
 
@@ -218,11 +211,12 @@ function applyAdminFilters(query, match, params) {
   }
 
   if (params?.search) {
-    knexUtils.whereLikeEscaped(
-      query,
-      knex.raw("concat_ws(' ', domains.address, domains.homepage)"),
-      params.search
-    );
+    const driver = query?.client?.driverName || knex.client.driverName;
+    const isSQLite = driver === "sqlite3" || driver === "better-sqlite3";
+    const expr = isSQLite
+      ? knex.raw("COALESCE(domains.address, '') || ' ' || COALESCE(domains.homepage, '')")
+      : knex.raw("concat_ws(' ', domains.address, domains.homepage)");
+    knexUtils.whereLikeEscaped(query, expr, params.search);
   }
 
   if (params?.links !== undefined) {
@@ -260,8 +254,7 @@ async function getAdmin(match, params) {
 
   const countsByDomainId = new Map();
   const domainIds = domains.map((d) => d.id);
-  for (let i = 0; i < domainIds.length; i += 500) {
-    const chunk = domainIds.slice(i, i + 500);
+  for (const chunk of chunkArray(domainIds)) {
     const countRows = await knex("links")
       .select("domain_id")
       .count("* as links_count")

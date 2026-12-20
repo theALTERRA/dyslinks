@@ -1,4 +1,4 @@
-const { parsePositiveInt32 } = require("./helpers");
+const { chunkArray, normalizeMatchColumns, parsePositiveInt32 } = require("./helpers");
 const { addMinutes } = require("date-fns");
 const { randomUUID } = require("node:crypto");
 
@@ -72,7 +72,7 @@ async function find(match) {
   return user;
 }
 
-async function add(params, user) {
+async function add(params) {
   const data = {
     email: normalizeEmail(params.email),
     password: params.password,
@@ -81,23 +81,9 @@ async function add(params, user) {
     verification_token: randomUUID(),
     verification_expires: utils.dateToUTC(addMinutes(new Date(), 60))
   };
-  
-  if (user) {
-    await knex("users")
-      .where("id", user.id)
-      .update({ ...data, updated_at: utils.dateToUTC(new Date()) });
-  } else {
-    await knex("users").insert(data);
-  }
-  
-  if (user && env.REDIS_ENABLED) {
-    await redis.remove.user(user);
-  }
-  
-  return {
-    ...user,
-    ...data
-  };
+
+  await knex("users").insert(data);
+  return data;
 }
 
 async function update(match, update, methods) {
@@ -128,24 +114,34 @@ async function update(match, update, methods) {
   });
 
   if (env.REDIS_ENABLED && user) {
-    await Promise.all([
-      redis.remove.user(user),
-      redis.remove.user(updated_user),
-    ]);
+    const cacheKeys = [
+      user.id !== undefined && user.id !== null ? redis.key.userById(user.id) : null,
+      user.apikey ? redis.key.userByApiKey(user.apikey) : null,
+      updated_user?.apikey ? redis.key.userByApiKey(updated_user.apikey) : null,
+    ];
+    await redis.safeDelMany(cacheKeys);
   }
 
   return updated_user;
 }
 
 async function remove(user) {
-  const { deletedUser, userLinks, userDomains } = await knex.transaction(async (trx) => {
+  const { deletedUser, currentUser, userLinks, userDomains } = await knex.transaction(async (trx) => {
+    const userQuery = trx("users").select("id", "apikey").where("id", user.id);
+    if (!knex.isSQLite) {
+      userQuery.forUpdate();
+    }
+    const existing = await userQuery.first();
+    if (!existing) {
+      return { deletedUser: 0, currentUser: null, userLinks: [], userDomains: [] };
+    }
+
     let links = [];
     let domains = [];
     if (env.REDIS_ENABLED) {
-      [links, domains] = await Promise.all([
-        trx("links").select("id", "address", "domain_id").where("user_id", user.id),
-        trx("domains").select("address").where("user_id", user.id),
-      ]);
+      // Run queries sequentially on the shared transaction connection
+      links = await trx("links").select("id", "address", "domain_id").where("user_id", user.id);
+      domains = await trx("domains").select("address").where("user_id", user.id);
     }
 
     await trx("users").where("banned_by_id", user.id).update({ banned_by_id: null });
@@ -156,6 +152,7 @@ async function remove(user) {
     const deleted = await trx("users").where("id", user.id).delete();
     return {
       deletedUser: deleted,
+      currentUser: existing,
       userLinks: links,
       userDomains: domains,
     };
@@ -166,6 +163,7 @@ async function remove(user) {
       "any-user",
       user.id !== undefined && user.id !== null ? redis.key.userById(user.id) : null,
       user.apikey ? redis.key.userByApiKey(user.apikey) : null,
+      currentUser?.apikey ? redis.key.userByApiKey(currentUser.apikey) : null,
     ];
 
     for (const link of userLinks) {
@@ -201,14 +199,7 @@ const selectable_admin = [
 ];
 
 function normalizeMatch(match) {
-  const newMatch = { ...match }
-
-  if (newMatch.banned !== undefined) {
-    newMatch["users.banned"] = newMatch.banned;
-    delete newMatch.banned;
-  }
-
-  return newMatch;
+  return normalizeMatchColumns(match, "users", ["banned"]);
 }
 
 function applyAdminFilters(query, params) {
@@ -272,8 +263,7 @@ async function getAdmin(match, params) {
   const linksByUserId = new Map();
   const domainsByUserId = new Map();
 
-  for (let i = 0; i < userIds.length; i += 500) {
-    const chunk = userIds.slice(i, i + 500);
+  for (const chunk of chunkArray(userIds)) {
     const [linkRows, domainRows] = await Promise.all([
       needLinks
         ? knex("links")
@@ -359,19 +349,36 @@ async function findAny() {
 }
 
 async function clearDefaultDomain(domainId, keepUserId) {
-  const matchQuery = knex("users").where("default_domain_id", domainId);
-  if (keepUserId) {
-    matchQuery.andWhereNot("id", keepUserId);
-  }
+  const affectedUsers = await knex.transaction(async (trx) => {
+    const selectQuery = trx("users")
+      .select("id", "apikey")
+      .where("default_domain_id", domainId);
+    if (keepUserId) {
+      selectQuery.andWhereNot("id", keepUserId);
+    }
+    if (!knex.isSQLite) {
+      selectQuery.forUpdate();
+    }
 
-  let affectedUsers = [];
-  if (env.REDIS_ENABLED) {
-    affectedUsers = await matchQuery.clone().select("id", "apikey");
-  }
+    const users = await selectQuery;
+    if (!users.length) return [];
 
-  await matchQuery.update({
-    default_domain_id: null,
-    updated_at: utils.dateToUTC(new Date()),
+    const now = utils.dateToUTC(new Date());
+    const ids = users.map((u) => u.id);
+    for (const chunk of chunkArray(ids)) {
+      const updateQuery = trx("users")
+        .whereIn("id", chunk)
+        .andWhere("default_domain_id", domainId);
+      if (keepUserId) {
+        updateQuery.andWhereNot("id", keepUserId);
+      }
+      await updateQuery.update({
+        default_domain_id: null,
+        updated_at: now,
+      });
+    }
+
+    return users;
   });
 
   if (env.REDIS_ENABLED && affectedUsers.length) {

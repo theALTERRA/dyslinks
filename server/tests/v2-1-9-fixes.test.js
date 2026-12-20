@@ -5,7 +5,6 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const knexLib = require("knex");
 
 const repoRoot = path.resolve(__dirname, "../..");
@@ -92,41 +91,7 @@ function apiJson(pathname, { method = "GET", headers = {}, body } = {}) {
   });
 }
 
-function buildCleanChildEnv(extraEnv = {}) {
-  const clean = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (
-      /^(DYSLINKS_|NODE_ENV|JWT_SECRET|DB_|REDIS_|MAIL_|OIDC_|TRUST_|PORT|DEFAULT_DOMAIN|LINK_|DISALLOW_|ENABLE_RATE_LIMIT|ALLOWED_CUSTOM_PROTOCOLS|ADMIN_BOOTSTRAP_SECRET|REPORT_EMAIL|CONTACT_EMAIL|NODE_APP_INSTANCE|CUSTOM_DOMAIN_USE_HTTPS|DOTENV_)/.test(
-        k
-      )
-    ) {
-      continue;
-    }
-    clean[k] = v;
-  }
-  clean.DYSLINKS_DISABLE_DOTENV = "true";
-  for (const [k, v] of Object.entries(extraEnv)) {
-    if (v === undefined) delete clean[k];
-    else clean[k] = String(v);
-  }
-  return clean;
-}
-
-function runIsolatedNode(script, extraEnv = {}) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ["-e", script], {
-      cwd: repoRoot,
-      env: buildCleanChildEnv(extraEnv),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
-    child.on("error", reject);
-    child.on("exit", (code) => resolve({ code, stdout, stderr }));
-  });
-}
+const { buildCleanChildEnv, runIsolatedNode } = require("./helpers");
 
 test.before(async () => {
   await knex.migrate.latest({
@@ -730,7 +695,7 @@ test("7. MySQL link search SQL converts columns to utf8mb4 and lowercases patter
     const sqliteQ = sqliteKnex("links");
     query.link.applyLinkSearchFilter(sqliteQ, "GitHub", { includeDomain: true });
     const sqliteSql = sqliteQ.toSQL();
-    assert.match(sqliteSql.sql, /concat_ws\(' ', description, links\.address, target, domains\.address\) LIKE \? ESCAPE '!'/i);
+    assert.match(sqliteSql.sql, /COALESCE\(description, ''\) \|\| ' ' \|\| COALESCE\(links\.address, ''\) \|\| ' ' \|\| COALESCE\(target, ''\) \|\| ' ' \|\| COALESCE\(domains\.address, ''\) LIKE \? ESCAPE '!'/i);
     assert.equal(sqliteSql.bindings[0], "%GitHub%");
   } finally {
     await Promise.all([mysqlKnex.destroy(), pgKnex.destroy(), sqliteKnex.destroy()]);

@@ -1,3 +1,4 @@
+const { chunkArray } = require("../queries/helpers");
 const validators = require("./validators.handler");
 const locals = require("./locals.handler");
 const query = require("../queries");
@@ -221,10 +222,6 @@ async function remove(req, res) {
     }
   }
 
-  if (env.REDIS_ENABLED) {
-    await redis.remove.domain(updatedDomain);
-  }
-
   if (req.isHTML) {
     const [ownDomains, availableDomains] = await Promise.all([
       query.domain.get({ user_id: req.user.id }),
@@ -271,9 +268,7 @@ async function removeAdmin(req, res) {
       await trx("links").where("domain_id", domain.id).delete();
     } else if (domainLinks.length > 0) {
       const addresses = domainLinks.map(l => l.address);
-      const CHUNK_SIZE = 500;
-      for (let i = 0; i < addresses.length; i += CHUNK_SIZE) {
-        const chunk = addresses.slice(i, i + CHUNK_SIZE);
+      for (const chunk of chunkArray(addresses)) {
         const collision = await trx("links")
           .select("address")
           .whereNull("domain_id")
@@ -510,20 +505,74 @@ async function ban(req, res) {
 async function toggleShare(req, res) {
   const { id } = req.params;
 
-  const domain = await query.domain.find({ id });
+  const { nextShared, cacheKeys } = await knex.transaction(async (trx) => {
+    const domainQuery = trx("domains").where({ id });
+    if (!knex.isSQLite) {
+      domainQuery.forUpdate();
+    }
+    const domain = await domainQuery.first();
 
-  if (!domain) {
-    throw new CustomError("No domain has been found.", 400);
-  }
+    if (!domain) {
+      throw new CustomError("No domain has been found.", 400);
+    }
 
-  if (domain.banned) {
-    throw new CustomError("Cannot share a banned domain.", 400);
-  }
+    if (domain.banned) {
+      throw new CustomError("Cannot share a banned domain.", 400);
+    }
 
-  const nextShared = !domain.shared;
-  await query.domain.update({ id }, { shared: nextShared });
-  if (!nextShared) {
-    await query.user.clearDefaultDomain(domain.id, domain.user_id);
+    const updatedShared = !domain.shared;
+    const now = utils.dateToUTC(new Date());
+
+    const affected = await trx("domains")
+      .where({ id: domain.id, banned: false })
+      .update({ shared: updatedShared, updated_at: now });
+
+    if (!affected) {
+      throw new CustomError("Cannot share a banned domain.", 400);
+    }
+
+    const keys = [];
+    if (env.REDIS_ENABLED && domain.address) {
+      keys.push(redis.key.domain(domain.address));
+    }
+
+    if (!updatedShared) {
+      const usersQuery = trx("users")
+        .select("id", "apikey")
+        .where("default_domain_id", domain.id);
+      if (domain.user_id) {
+        usersQuery.andWhereNot("id", domain.user_id);
+      }
+      if (!knex.isSQLite) {
+        usersQuery.forUpdate();
+      }
+      const affectedUsers = await usersQuery;
+
+      if (affectedUsers.length > 0) {
+        for (const chunk of chunkArray(affectedUsers.map((u) => u.id))) {
+          const updateUsers = trx("users")
+            .whereIn("id", chunk)
+            .andWhere("default_domain_id", domain.id);
+          if (domain.user_id) {
+            updateUsers.andWhereNot("id", domain.user_id);
+          }
+          await updateUsers.update({ default_domain_id: null, updated_at: now });
+        }
+
+        if (env.REDIS_ENABLED) {
+          for (const u of affectedUsers) {
+            if (u.id !== undefined && u.id !== null) keys.push(redis.key.userById(u.id));
+            if (u.apikey) keys.push(redis.key.userByApiKey(u.apikey));
+          }
+        }
+      }
+    }
+
+    return { nextShared: updatedShared, cacheKeys: keys };
+  });
+
+  if (env.REDIS_ENABLED && cacheKeys.length > 0) {
+    await redis.safeDelMany(cacheKeys);
   }
 
   if (req.isHTML) {

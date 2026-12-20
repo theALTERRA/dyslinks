@@ -1,23 +1,10 @@
+const { dropColumnSafe } = require("../utils/migrations");
+
 async function up(knex) {
-  const hasCooldowns = await knex.schema.hasColumn("users", "cooldowns");
-  if (hasCooldowns) {
-    await knex.schema.alterTable("users", table => {
-      table.dropColumn("cooldowns");
-    });
-  }
-
-  const hasCooldown = await knex.schema.hasColumn("users", "cooldown");
-  if (hasCooldown) {
-    await knex.schema.alterTable("users", table => {
-      table.dropColumn("cooldown");
-    });
-  }
-
-  const hasMaliciousAttempts = await knex.schema.hasColumn("users", "malicious_attempts");
-  if (hasMaliciousAttempts) {
-    await knex.schema.alterTable("users", table => {
-      table.dropColumn("malicious_attempts");
-    });
+  for (const column of ["cooldowns", "cooldown", "malicious_attempts"]) {
+    if (await knex.schema.hasColumn("users", column)) {
+      await dropColumnSafe(knex, "users", column);
+    }
   }
 }
 

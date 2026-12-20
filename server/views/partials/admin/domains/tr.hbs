@@ -1,4 +1,4 @@
-<tr id="tr-{{id}}" {{#if swap_oob}}hx-swap-oob="true"{{/if}}>
+<tr id="tr-{{id}}">
   <td class="domains-id" data-label="ID">
     {{id}}
   </td>
@@ -21,7 +21,7 @@
             hx-get="/api/users/admin"
             hx-target="closest .table-card"
             hx-swap="outerHTML"
-            hx-sync="this:replace"
+            hx-sync="closest .table-card:replace"
             hx-indicator="closest .table-card"
             hx-vals='{"search":{{json email}} }'
             data-action="set-tab" data-tab-target="tab-users"
@@ -30,8 +30,7 @@
           </button>
           {{#ifEquals @root.query.user email}}
           {{else}}
-            &nbsp;(
-            <button
+            &nbsp;(<button
               type="button"
               class="link"
               aria-label="View domains by {{email}}"
@@ -39,12 +38,10 @@
               hx-get="/api/domains/admin"
               hx-target="closest .table-card"
               hx-swap="outerHTML"
-              hx-sync="this:replace"
+              hx-sync="closest .table-card:replace"
               hx-indicator="closest .table-card"
               hx-vals='{"user":{{json email}} }'
-            >
-              view domains
-            </button>)
+            >view domains</button>)
           {{/ifEquals}}
         {{~else~}}
           <button
@@ -55,7 +52,7 @@
             hx-get="/api/domains/admin"
             hx-target="closest .table-card"
             hx-swap="outerHTML"
-            hx-sync="this:replace"
+            hx-sync="closest .table-card:replace"
             hx-indicator="closest .table-card"
             hx-vals='{"owner":"false"}'
           >
@@ -93,7 +90,7 @@
         hx-get="/api/links/admin"
         hx-target="closest .table-card"
         hx-swap="outerHTML"
-        hx-sync="this:replace"
+        hx-sync="closest .table-card:replace"
         hx-vals='{"domain":{{json address}} }'
         hx-indicator="closest .table-card"
         data-action="set-tab" data-tab-target="tab-links"

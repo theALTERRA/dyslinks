@@ -56,6 +56,7 @@ router.post(
 router.post(
   "/change-password",
   locals.viewTemplate("partials/settings/change_password"),
+  auth.featureAccess([!env.DISALLOW_LOGIN_FORM]),
   auth.jwt,
   validators.changePassword,
   helpers.verify,
@@ -66,8 +67,8 @@ router.post(
 router.post(
   "/change-email",
   locals.viewTemplate("partials/settings/change_email"),
+  auth.featureAccess([env.MAIL_ENABLED, !env.DISALLOW_LOGIN_FORM]),
   auth.jwt,
-  auth.featureAccess([env.MAIL_ENABLED]),
   validators.changeEmail,
   helpers.verify,
   helpers.rateLimit({ window: 60, limit: 3 }),

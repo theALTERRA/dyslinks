@@ -1,5 +1,6 @@
 const bcrypt = require("bcryptjs");
 
+const { chunkArray } = require("../queries/helpers");
 const locals = require("./locals.handler");
 const query = require("../queries");
 const utils = require("../utils");
@@ -95,7 +96,7 @@ async function removeByAdmin(req, res) {
     const message = "Could not find the user.";
     if (req.isHTML) {
       res.setHeader("HX-Reswap", "outerHTML");
-      return res.render("partials/admin/dialog/message", {
+      return res.render("partials/dialog_message", {
         layout: false,
         message
       });
@@ -108,7 +109,7 @@ async function removeByAdmin(req, res) {
     const message = "You cannot delete your own account from the admin panel.";
     if (req.isHTML) {
       res.setHeader("HX-Reswap", "outerHTML");
-      return res.render("partials/admin/dialog/message", {
+      return res.render("partials/dialog_message", {
         layout: false,
         message
       });
@@ -249,9 +250,7 @@ async function ban(req, res) {
           .where("user_id", targetUser.id)
           .update({ ...update, shared: false, updated_at: now });
 
-        const CHUNK_SIZE = 500;
-        for (let i = 0; i < domainIds.length; i += CHUNK_SIZE) {
-          const chunk = domainIds.slice(i, i + CHUNK_SIZE);
+        for (const chunk of chunkArray(domainIds)) {
           if (env.REDIS_ENABLED) {
             const defaultUsers = await trx("users")
               .select("id", "apikey")
@@ -316,7 +315,9 @@ async function create(req, res) {
   }
 
   if (env.MAIL_ENABLED && verification_email && !user.banned && !user.verified) {
-    await mail.verification(user);
+    mail.verification(user).catch((error) => {
+      console.error("Send verification email error:\n", error);
+    });
   }
 
   if (req.isHTML) {

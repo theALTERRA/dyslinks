@@ -30,7 +30,7 @@ const Redoc = output =>
 		output);
 
 module.exports = (async () => {
-	const out = join(__dirname, "static");
+	const out = process.env.DYSLINKS_DOCS_OUT_DIR || join(__dirname, "static");
 	const apiFile = "api.json";
 	const redocFile = "redoc.js";
 	await fs.mkdir(out, { recursive: true });

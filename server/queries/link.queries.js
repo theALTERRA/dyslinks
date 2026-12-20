@@ -1,4 +1,4 @@
-const { isPlainScalarMatch, matchesCachedRecord, parsePositiveInt32 } = require("./helpers");
+const { CHUNK_SIZE, chunkArray, isPlainScalarMatch, matchesCachedRecord, normalizeMatchColumns, parsePositiveInt32 } = require("./helpers");
 const bcrypt = require("bcryptjs");
 
 const knexUtils = require("../utils/knex");
@@ -6,8 +6,6 @@ const utils = require("../utils");
 const redis = require("../redis");
 const knex = require("../knex");
 const env = require("../env");
-
-const CustomError = utils.CustomError;
 
 const selectable = [
   "links.id",
@@ -43,16 +41,7 @@ const LINK_PREFIXED_COLUMNS = [
 ];
 
 function normalizeMatch(match) {
-  const newMatch = { ...match };
-
-  for (const col of LINK_PREFIXED_COLUMNS) {
-    if (Object.hasOwn(newMatch, col) && newMatch[col] !== undefined) {
-      newMatch[`links.${col}`] = newMatch[col];
-      delete newMatch[col];
-    }
-  }
-
-  return newMatch;
+  return normalizeMatchColumns(match, "links", LINK_PREFIXED_COLUMNS);
 }
 
 function applyMatch(query, match) {
@@ -78,7 +67,7 @@ function applyDomainFilter(query, domain) {
     return false;
   }
 
-  query.andWhereRaw("LOWER(domains.address) = ?", [normalized]);
+  query.andWhere("domains.address", normalized);
   return true;
 }
 
@@ -86,6 +75,7 @@ function applyLinkSearchFilter(query, search, { includeDomain = false } = {}) {
   if (!search) return;
   const driver = query?.client?.driverName || knex.client.driverName;
   const isMySQL = driver === "mysql" || driver === "mysql2";
+  const isSQLite = driver === "sqlite3" || driver === "better-sqlite3";
 
   if (isMySQL) {
     const cols = includeDomain
@@ -96,6 +86,14 @@ function applyLinkSearchFilter(query, search, { includeDomain = false } = {}) {
       knex.raw(`LOWER(concat_ws(' ', ${cols}))`),
       String(search).toLowerCase()
     );
+    return;
+  }
+
+  if (isSQLite) {
+    const expr = includeDomain
+      ? knex.raw("COALESCE(description, '') || ' ' || COALESCE(links.address, '') || ' ' || COALESCE(target, '') || ' ' || COALESCE(domains.address, '')")
+      : knex.raw("COALESCE(description, '') || ' ' || COALESCE(links.address, '') || ' ' || COALESCE(target, '')");
+    knexUtils.whereLikeEscaped(query, expr, search);
     return;
   }
 
@@ -279,7 +277,6 @@ async function findReusable({ target, user_id, domain_id }) {
   const query = knex("links")
     .select(...selectable)
     .leftJoin("domains", "links.domain_id", "domains.id")
-    .where("links.target", target)
     .andWhere("links.user_id", user_id)
     .andWhere("links.banned", false)
     .andWhere(function () {
@@ -289,6 +286,15 @@ async function findReusable({ target, user_id, domain_id }) {
       this.whereNull("links.max_clicks").orWhere("links.visit_count", "<", knex.ref("links.max_clicks"));
     })
     .orderBy("links.id", "desc");
+
+  if (knex.isMySQL) {
+    query.andWhereRaw(
+      "CONVERT(links.target USING utf8mb4) COLLATE utf8mb4_bin = CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin",
+      [target]
+    );
+  } else {
+    query.andWhere("links.target", target);
+  }
 
   if (domain_id === null || domain_id === undefined) {
     query.whereNull("links.domain_id");
@@ -324,39 +330,56 @@ async function create(params) {
   );
 
   // mysql doesn't return the whole link, but rather the id number only
-  // so we need to fetch the link ourselves
+  // so we need to fetch the link ourselves (matching PG/SQLite row shape)
   if (typeof link === "number") {
-    link = await knex("links")
-      .select(...selectable)
-      .leftJoin("domains", "links.domain_id", "domains.id")
-      .where("links.id", link)
-      .first();
+    link = await knex("links").where("id", link).first();
   }
 
   return link;
 }
 
 async function remove(match) {
-  const query = knex("links")
-    .select(...selectable)
-    .leftJoin("domains", "links.domain_id", "domains.id");
-  applyMatch(query, match);
-  const link = await query.first();
-  
-  if (!link) {
+  const normalized = normalizeMatch(match);
+  const hasDomainFilter = Object.keys(normalized).some((k) => k.startsWith("domains."));
+
+  const { deletedLink, link } = await knex.transaction(async (trx) => {
+    const lockQuery = trx("links").select("links.id");
+    if (hasDomainFilter) {
+      lockQuery.innerJoin("domains", "links.domain_id", "domains.id");
+    }
+    applyMatch(lockQuery, match);
+    if (!knex.isSQLite && !hasDomainFilter) {
+      lockQuery.forUpdate();
+    }
+
+    const found = await lockQuery.first();
+    if (!found) {
+      return { deletedLink: 0, link: null };
+    }
+
+    const fetchedLink = await trx("links")
+      .select(...selectable)
+      .leftJoin("domains", "links.domain_id", "domains.id")
+      .where("links.id", found.id)
+      .first();
+
+    const deleteQuery = trx("links").where("links.id", found.id);
+    if (!hasDomainFilter) {
+      applyMatch(deleteQuery, match);
+    }
+    const count = await deleteQuery.delete();
+    return { deletedLink: count, link: fetchedLink };
+  });
+
+  if (!link || !deletedLink) {
     return { isRemoved: false, error: "Could not find the link.", link: null };
   }
 
-  const deletedLink = await knex("links").where("id", link.id).delete();
-
-  if (env.REDIS_ENABLED && deletedLink) {
-    await Promise.all([
-      redis.remove.link(link),
-      redis.remove.stats(link.id),
-    ]);
+  if (env.REDIS_ENABLED) {
+    await redis.safeDelMany(collectLinkAndStatsKeys([link]));
   }
-  
-  return { isRemoved: !!deletedLink, link };
+
+  return { isRemoved: true, link };
 }
 
 function collectLinkAndStatsKeys(links) {
@@ -373,60 +396,98 @@ function collectLinkAndStatsKeys(links) {
 }
 
 async function batchRemove(match) {
-  if (!env.REDIS_ENABLED) {
-    const query = knex("links");
-    applyMatch(query, match);
-    await query.delete();
-    return;
-  }
+  while (true) {
+    const { deletedCount, links, hasMore } = await knex.transaction(async (trx) => {
+      const selectQuery = trx("links")
+        .select("links.id", "links.address", "links.domain_id")
+        .limit(CHUNK_SIZE);
+      applyMatch(selectQuery, match);
+      if (!knex.isSQLite) {
+        selectQuery.forUpdate();
+      }
+      const rows = await selectQuery;
+      if (!rows.length) {
+        return { deletedCount: 0, links: [], hasMore: false };
+      }
 
-  const links = await knex.transaction(async (trx) => {
-    const selectQuery = trx("links").select("id", "address", "domain_id");
-    applyMatch(selectQuery, match);
-    const rows = await selectQuery;
-    if (!rows.length) return [];
+      const ids = rows.map((link) => link.id);
+      const deleteQuery = trx("links").whereIn("links.id", ids);
+      applyMatch(deleteQuery, match);
+      const count = await deleteQuery.delete();
+      return {
+        deletedCount: count,
+        links: rows,
+        hasMore: rows.length === CHUNK_SIZE && count > 0,
+      };
+    });
 
-    const ids = rows.map((link) => link.id);
-    const CHUNK_SIZE = 500;
-    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
-      const chunk = ids.slice(i, i + CHUNK_SIZE);
-      await trx("links").whereIn("id", chunk).delete();
+    if (env.REDIS_ENABLED && links.length && deletedCount > 0) {
+      await redis.safeDelMany(collectLinkAndStatsKeys(links));
     }
-    return rows;
-  });
 
-  if (links.length) {
-    await redis.safeDelMany(collectLinkAndStatsKeys(links));
+    if (!hasMore) break;
   }
 }
 
 async function batchRemoveFiltered(match, params) {
-  const { count, links } = await knex.transaction(async (trx) => {
-    const query = trx("links").select("links.id", "links.address", "links.domain_id");
-    applyUserLinkFilters(query, match, params);
+  let totalCount = 0;
 
-    const rows = await query;
-    if (!rows.length) {
-      return { count: 0, links: [] };
+  // When explicit UUIDs exceed CHUNK_SIZE, process them in bounded slices so
+  // IN (...) clauses stay well below driver parameter limits.
+  const uuidBatches = Array.isArray(params?.uuids)
+    ? chunkArray(params.uuids, CHUNK_SIZE)
+    : [null];
+
+  for (const uuidChunk of uuidBatches) {
+    const batchParams = uuidChunk ? { ...params, uuids: uuidChunk } : params;
+
+    while (true) {
+      const { deletedCount, deletedLinks, hasMore } = await knex.transaction(async (trx) => {
+        const candidateQuery = trx("links")
+          .select("links.id")
+          .limit(CHUNK_SIZE);
+        applyUserLinkFilters(candidateQuery, match, batchParams, { alwaysJoinDomains: false });
+
+        const candidates = await candidateQuery;
+        if (!candidates.length) {
+          return { deletedCount: 0, deletedLinks: [], hasMore: false };
+        }
+
+        const candidateIds = candidates.map((row) => row.id);
+        const lockQuery = trx("links")
+          .select("links.id", "links.address", "links.domain_id")
+          .whereIn("links.id", candidateIds);
+        applyMatch(lockQuery, match);
+        if (!knex.isSQLite) {
+          lockQuery.forUpdate();
+        }
+        const rows = await lockQuery;
+        if (!rows.length) {
+          return { deletedCount: 0, deletedLinks: [], hasMore: false };
+        }
+
+        const ids = rows.map((row) => row.id);
+        const deleteQuery = trx("links").whereIn("links.id", ids);
+        applyMatch(deleteQuery, match);
+        const count = await deleteQuery.delete();
+
+        return {
+          deletedCount: count,
+          deletedLinks: rows,
+          hasMore: candidates.length === CHUNK_SIZE && count > 0,
+        };
+      });
+
+      totalCount += deletedCount;
+      if (env.REDIS_ENABLED && deletedLinks.length && deletedCount > 0) {
+        await redis.safeDelMany(collectLinkAndStatsKeys(deletedLinks));
+      }
+
+      if (!hasMore) break;
     }
-
-    const ids = rows.map(link => link.id);
-    const CHUNK_SIZE = 500;
-    let deletedCount = 0;
-
-    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
-      const chunk = ids.slice(i, i + CHUNK_SIZE);
-      deletedCount += await trx("links").whereIn("id", chunk).delete();
-    }
-
-    return { count: deletedCount, links: rows };
-  });
-
-  if (env.REDIS_ENABLED && links.length) {
-    await redis.safeDelMany(collectLinkAndStatsKeys(links));
   }
 
-  return { count, links };
+  return { count: totalCount };
 }
 
 async function update(match, update) {
@@ -437,8 +498,11 @@ async function update(match, update) {
   }
 
   const { existingLinks, updatedLinks } = await knex.transaction(async (trx) => {
-    const selectQuery = trx("links").select("id", "address", "domain_id");
+    const selectQuery = trx("links").select("links.id", "links.address", "links.domain_id");
     applyMatch(selectQuery, match);
+    if (!knex.isSQLite) {
+      selectQuery.forUpdate();
+    }
     const existingLinks = await selectQuery;
 
     if (!existingLinks.length) {
@@ -446,19 +510,16 @@ async function update(match, update) {
     }
 
     const ids = existingLinks.map(link => link.id);
-    const CHUNK_SIZE = 500;
     const now = utils.dateToUTC(new Date());
 
-    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
-      const chunk = ids.slice(i, i + CHUNK_SIZE);
-      await trx("links")
-        .whereIn("id", chunk)
-        .update({ ...updateData, updated_at: now });
+    for (const chunk of chunkArray(ids)) {
+      const updateQuery = trx("links").whereIn("links.id", chunk);
+      applyMatch(updateQuery, match);
+      await updateQuery.update({ ...updateData, updated_at: now });
     }
 
     const updatedLinks = [];
-    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
-      const chunk = ids.slice(i, i + CHUNK_SIZE);
+    for (const chunk of chunkArray(ids)) {
       const rows = await trx("links")
         .select(...selectable_admin)
         .whereIn("links.id", chunk)
@@ -479,10 +540,6 @@ async function update(match, update) {
   }
 
   return updatedLinks;
-}
-
-function incrementVisit(match) {
-  return knex("links").where(match).increment("visit_count", 1);
 }
 
 async function claimClick(id) {
@@ -507,7 +564,6 @@ async function isClickLimitReached(id) {
 
 module.exports = {
   applyLinkSearchFilter,
-  normalizeMatch,
   batchRemove,
   batchRemoveFiltered,
   claimClick,
@@ -516,7 +572,6 @@ module.exports = {
   findReusable,
   get,
   getAdmin,
-  incrementVisit,
   isClickLimitReached,
   remove,
   total,

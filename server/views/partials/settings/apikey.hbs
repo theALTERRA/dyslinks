@@ -55,6 +55,8 @@
       id="generate-apikey"
       hx-target="#apikey-wrapper"
       hx-swap="outerHTML"
+      hx-sync="this:drop"
+      hx-disabled-elt="find button[type='submit']"
     >
       <button type="submit" class="secondary">
         <span>{{> icons/zap}}</span>

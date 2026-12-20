@@ -26,8 +26,10 @@ services:
       ENABLE_RATE_LIMIT: ${ENABLE_RATE_LIMIT:-true}
       DISALLOW_ANONYMOUS_LINKS: ${DISALLOW_ANONYMOUS_LINKS:-true}
       DISALLOW_REGISTRATION: ${DISALLOW_REGISTRATION:-true}
-      # SQLite database path inside the persistent volume
+      # SQLite database path inside the persistent volume (pin DB_CLIENT & REDIS_ENABLED so .env overrides cannot break SQLite mode)
+      DB_CLIENT: better-sqlite3
       DB_FILENAME: /var/lib/dyslinks/data.sqlite
+      REDIS_ENABLED: "false"
     ports:
       - "${HOST_BIND:-127.0.0.1}:${HOST_PORT:-3000}:3000"
     volumes:

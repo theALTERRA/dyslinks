@@ -97,41 +97,7 @@ function apiJson(pathname, { method = "GET", headers = {}, body } = {}) {
   });
 }
 
-function buildCleanChildEnv(extraEnv = {}) {
-  const clean = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (
-      /^(DYSLINKS_|NODE_ENV|JWT_SECRET|DB_|REDIS_|MAIL_|OIDC_|TRUST_|PORT|DEFAULT_DOMAIN|LINK_|DISALLOW_|ENABLE_RATE_LIMIT|ALLOWED_CUSTOM_PROTOCOLS|ADMIN_BOOTSTRAP_SECRET|REPORT_EMAIL|CONTACT_EMAIL|NODE_APP_INSTANCE|CUSTOM_DOMAIN_USE_HTTPS|DOTENV_)/.test(
-        k
-      )
-    ) {
-      continue;
-    }
-    clean[k] = v;
-  }
-  clean.DYSLINKS_DISABLE_DOTENV = "true";
-  for (const [k, v] of Object.entries(extraEnv)) {
-    if (v === undefined) delete clean[k];
-    else clean[k] = String(v);
-  }
-  return clean;
-}
-
-function runIsolatedNode(script, extraEnv = {}) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ["-e", script], {
-      cwd: repoRoot,
-      env: buildCleanChildEnv(extraEnv),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
-    child.on("error", reject);
-    child.on("exit", (code) => resolve({ code, stdout, stderr }));
-  });
-}
+const { buildCleanChildEnv, runIsolatedNode } = require("./helpers");
 
 test.before(async () => {
   await knex.migrate.latest({
@@ -1246,7 +1212,7 @@ test("12. POST /api/auth/change-email avoids enumerating other users' email addr
     const path = require("node:path");
     const mail = require("./server/mail");
     const sentTo = [];
-    mail.changeEmail = async (u) => { sentTo.push(u.email); };
+    mail.changeEmail = async (u) => { sentTo.push(u.change_email_address); };
 
     const knex = require("./server/knex");
     const { app } = require("./server/server");
