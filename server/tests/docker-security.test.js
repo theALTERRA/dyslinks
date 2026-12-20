@@ -27,8 +27,9 @@ test("Dockerfile enforces minimum patched Node.js version (>=26.15.1) and upgrad
     });
   };
 
-  // Current runtime (>=26.15.1) passes the default floor
-  const current = runGuard("26.15.1");
+  // Unstubbed runtime passes when MIN_NODE_VERSION matches the host Node version
+  // (keeps the test portable across the Node 24 and Node 26 CI test matrix)
+  const current = runGuard(process.versions.node.split("-")[0]);
   assert.equal(current.status, 0, current.stderr);
 
   // Vulnerable versions (<26.15.1) are rejected
@@ -62,6 +63,7 @@ test("docker-publish workflow pulls fresh base images and bypasses cache on tags
   assert.equal(buildSteps.length, 2);
   assert.equal(pullTrueMatches.length, buildSteps.length);
 
+  assert.match(workflow, /^\s+check-latest:\s*true$/m);
   assert.match(workflow, /workflow_dispatch:\r?\n\s+inputs:\r?\n\s+no_cache:/);
   assert.match(
     workflow,
