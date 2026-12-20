@@ -9,15 +9,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/theALTERRA/dyslinks/actions/workflows/docker-publish.yaml">
-    <img src="https://github.com/theALTERRA/dyslinks/actions/workflows/docker-publish.yaml/badge.svg" alt="Docker Build &amp; Publish" />
-  </a>
-  <a href="https://github.com/theALTERRA/dyslinks/releases/latest">
-    <img src="https://img.shields.io/github/v/release/theALTERRA/dyslinks" alt="Latest Release" />
-  </a>
-  <a href="./LICENSE">
-    <img src="https://img.shields.io/github/license/theALTERRA/dyslinks.svg" alt="MIT License" />
-  </a>
+  <a href="https://github.com/theALTERRA/dyslinks/actions/workflows/docker-publish.yaml"><img src="https://github.com/theALTERRA/dyslinks/actions/workflows/docker-publish.yaml/badge.svg" alt="Docker Build &amp; Publish" /></a>
+  <a href="https://github.com/theALTERRA/dyslinks/releases/latest"><img src="https://img.shields.io/github/v/release/theALTERRA/dyslinks" alt="Latest Release" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/github/license/theALTERRA/dyslinks.svg" alt="MIT License" /></a>
 </p>
 
 ---
